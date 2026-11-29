@@ -35,7 +35,7 @@ MONAI's `PersistentDataset` returns freshly computed items and cache hits with d
 | `configs/datasets.yaml` | + `brats2023_gli` entry, `verified: false` |
 | `braintumor/colab/*` | **new** supplementary package (8 modules) |
 | `notebooks/colab_seg_resnet_brats2023.ipynb` | **new** |
-| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (57 tests) |
+| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (59 tests) |
 | `docs/COLAB_MIGRATION.md` | **new** (this file) |
 
 Nothing else is modified.
@@ -79,13 +79,15 @@ Reconnect → run the notebook from cell 1. Finished work is skipped; cell 23 lo
 
 **After a repository update, restart the Python session.** Cell 6 re-fetches the newest commit of `REPO_REF`, but Python keeps already-imported modules in memory, so later cells could run old code (`module ... has no attribute ...`). Cell 6 now detects this (repository changed while old code is loaded) and stops with the instruction *Runtime ▸ Restart session*, then run again from cell 1. Drive and the VM disk are kept; finished steps are skipped.
 
+**Keep the training code frozen during a run.** Every resume re-fetches the newest commit of `REPO_REF`, and a long run spans many sessions. Each session's code commit is stored in the checkpoint, in `config_resolved.json` and as one line in `logs/sessions.jsonl`; if a resume finds a different commit than the checkpoint was written with, `training.log` shows `CODE VERSION CHANGED a -> b`. Changes to evaluation/plotting code are harmless to the experiment; changes to `trainer.py`, `checkpointing.py`, `data.py`, `train.py` or `model.py` are not - check the commit diff before trusting results. To freeze completely, point `REPO_REF` at a tag after merging.
+
 ## 7. Where results are stored (`MyDrive/Brain_Tumor_Research/`)
 ```
 dataset/raw/  extracted/  processed/(patient_split.json, scan_cache.json, datasets_runtime.yaml)   dataset/dataset_manifest.json
 experiments/SegResNet_BraTS2023/
   checkpoints/     latest_checkpoint.pth (every epoch), latest_checkpoint.prev.pth, checkpoint_epoch_010.pth …, checkpoint_index.json (sha256)
   best_model/      best_seg_resnet.pth (+ .card.json), versions/best_epoch_NNN.pth
-  logs/            training_history.csv, training.log, status.json, history_backups/
+  logs/            training_history.csv, training.log, status.json, sessions.jsonl (one line per session: code commit, start epoch), history_backups/
   tensorboard/  predictions/test/*_pred.nii.gz  evaluation/{val,test}_*  visualizations/  configurations/
 reports/           <experiment>_report_*.md / _summary_*.json / CSV copies
 ```
@@ -95,7 +97,7 @@ Only the MONAI cache (rebuildable) is on local `/content`.
 
 ## 8. What was verified, and what could not be
 
-**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 57 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
+**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 59 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
 
 **Not verifiable here — please watch these on first use:**
 1. **Live Synapse calls:** the sandbox could not reach Synapse, but the first real Colab run confirmed login with a personal access token, `Project.walk`, discovery of the training archive, the download and the md5 check (see section 5). Not yet exercised live: the retry path after a mid-download disconnect.

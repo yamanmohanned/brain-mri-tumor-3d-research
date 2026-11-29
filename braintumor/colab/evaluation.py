@@ -17,6 +17,7 @@ import torch
 
 from .. import REGIONS
 from ..metrics import evaluate_case, summarize_metrics
+from .dataset_prep import patient_key
 from .paths import atomic_write_json, atomic_write_text, read_json, utc_now
 
 METRICS = ("dice", "iou", "precision", "recall", "specificity", "f1", "hd95", "assd", "sdice_1mm", "sdice_2mm", "vol_error_pct")
@@ -44,6 +45,22 @@ def record_test_use(eval_dir: str | Path, checkpoint_sha: str, n_patients: int, 
     log = read_json(p, {"entries": []}) or {"entries": []}
     log["entries"].append({"checkpoint_sha256": checkpoint_sha, "n_patients": n_patients, "utc": utc_now(), "repeat_override": bool(allowed_repeat)})
     atomic_write_json(p, log)
+
+
+def cluster_bootstrap_ci(values, groups, n_boot: int = 2000, seed: int = 0, alpha: float = 0.05) -> dict:
+    """Mean and percentile CI where whole PATIENTS are resampled (all exams of a patient move together). Exams of one patient are correlated, so
+    resampling exams one by one would give intervals that are too narrow. NaNs (undefined metric) are dropped before grouping."""
+    v, g = np.asarray(values, float), np.asarray(groups)
+    ok = np.isfinite(v)
+    v, g = v[ok], g[ok]
+    if len(v) == 0:
+        return {"n_exams": 0, "n_patients": 0, "mean": float("nan"), "ci_low": float("nan"), "ci_high": float("nan")}
+    uniq, inv = np.unique(g, return_inverse=True)
+    sums, counts = np.bincount(inv, weights=v), np.bincount(inv).astype(float)
+    idx = np.random.default_rng(seed).integers(0, len(uniq), size=(n_boot, len(uniq)))
+    means = sums[idx].sum(1) / counts[idx].sum(1)
+    lo, hi = np.percentile(means, [100 * alpha / 2, 100 * (1 - alpha / 2)])
+    return {"n_exams": int(len(v)), "n_patients": int(len(uniq)), "mean": float(v.mean()), "ci_low": float(lo), "ci_high": float(hi)}
 
 
 def _affine_and_spacing(img) -> tuple[np.ndarray, tuple]:
@@ -114,17 +131,20 @@ def evaluate_split(model: torch.nn.Module, items: list[dict], out_dir: str | Pat
     df = pd.DataFrame(rows)
     summary = summarize_metrics(df.to_dict("records"), metrics=METRICS, n_boot=n_boot)
     per_region = {}
+    groups = df.patient_id.map(patient_key)
     for r in REGIONS:
         m = summary[r]["metrics"]
-        per_region[r] = {"n_patients": summary[r]["n_patients"], "n_gt_empty": summary[r]["n_gt_empty"], "n_missed": summary[r]["n_missed"],
-                         "dice_mean": m["dice"]["mean"], "dice_ci95": [m["dice"]["ci_low"], m["dice"]["ci_high"]], "dice_median": m["dice"]["median"],
+        cb = cluster_bootstrap_ci(df[df.region == r].dice.to_numpy(), groups[df.region == r].to_numpy(), n_boot=n_boot)
+        per_region[r] = {"n_exams": summary[r]["n_patients"], "n_patients": cb["n_patients"], "n_gt_empty": summary[r]["n_gt_empty"], "n_missed": summary[r]["n_missed"],
+                         "dice_mean": m["dice"]["mean"], "dice_ci95": [cb["ci_low"], cb["ci_high"]], "dice_median": m["dice"]["median"],
                          "precision_mean": m["precision"]["mean"], "recall_mean": m["recall"]["mean"],
                          "hd95_mm_mean_penalised": m["hd95"]["mean"], "hd95_mm_median_both_nonempty": m["hd95_raw"]["median"], "hd95_n_both_nonempty": m["hd95_raw"]["n"],
                          "iou_mean": m["iou"]["mean"], "assd_mm_mean_penalised": m["assd"]["mean"]}
-    result = {"split": split, "n_patients": int(df.patient_id.nunique()), "utc": utc_now(), "overlap": overlap, "roi": list(roi),
+    result = {"split": split, "n_exams": int(df.patient_id.nunique()), "n_patients": int(groups.nunique()), "utc": utc_now(), "overlap": overlap, "roi": list(roi),
               "overall_dice_mean_of_regions": float(np.mean([per_region[r]["dice_mean"] for r in REGIONS])), "per_region": per_region,
               "conventions": "Dice/IoU: both-empty = 1, one-empty = 0 (BraTS). HD95/ASSD penalised mean uses the volume diagonal for one-empty cases; "
-                             "hd95_mm_median_both_nonempty excludes them. Precision/recall are NaN (excluded from the mean) when undefined.",
+                             "hd95_mm_median_both_nonempty excludes them. Precision/recall are NaN (excluded from the mean) when undefined. "
+                             "Dice CI95: bootstrap over PATIENTS (all exams of a patient resampled together); other intervals in full_summary resample exams.",
           }
     atomic_write_json(out / f"{split}_summary.json", {**result, "full_summary": summary}, indent=1)
     atomic_write_text(out / f"{split}_summary.md", summary_markdown(result))
@@ -135,7 +155,7 @@ def evaluate_split(model: torch.nn.Module, items: list[dict], out_dir: str | Pat
 def summary_table(result: dict) -> pd.DataFrame:
     rows = []
     for r, v in result["per_region"].items():
-        rows.append({"region": r, "n": v["n_patients"], "Dice": f"{v['dice_mean']:.4f} [{v['dice_ci95'][0]:.3f}, {v['dice_ci95'][1]:.3f}]", "Dice median": round(v["dice_median"], 4),
+        rows.append({"region": r, "exams/patients": f"{v['n_exams']}/{v['n_patients']}", "Dice": f"{v['dice_mean']:.4f} [{v['dice_ci95'][0]:.3f}, {v['dice_ci95'][1]:.3f}]", "Dice median": round(v["dice_median"], 4),
                      "Precision": round(v["precision_mean"], 4), "Recall": round(v["recall_mean"], 4), "HD95 median (mm)": round(v["hd95_mm_median_both_nonempty"], 2),
                      "HD95 mean, penalised (mm)": round(v["hd95_mm_mean_penalised"], 2), "IoU": round(v["iou_mean"], 4)})
     return pd.DataFrame(rows).set_index("region")
@@ -145,7 +165,7 @@ def summary_markdown(result: dict) -> str:
     t = summary_table(result)
     head = "| region | " + " | ".join(t.columns) + " |\n|---|" + "---|" * len(t.columns) + "\n"
     body = "".join(f"| {idx} | " + " | ".join(str(x) for x in row) + " |\n" for idx, row in t.iterrows())
-    return (f"# {result['split'].upper()} results ({result['n_patients']} patients)\n\nOverall Dice (mean of TC/WT/ET): **{result['overall_dice_mean_of_regions']:.4f}**\n\n"
+    return (f"# {result['split'].upper()} results ({result['n_exams']} exams from {result['n_patients']} patients)\n\nOverall Dice (mean of TC/WT/ET): **{result['overall_dice_mean_of_regions']:.4f}**\n\n"
             f"{head}{body}\n{result['conventions']}\n")
 
 

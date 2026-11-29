@@ -28,9 +28,12 @@ def _in_notebook() -> bool:
         return False
 
 
-def _legend(ax, loc="lower center", ncol=3):
+def _figure_legend(fig, extra=None):
+    """One legend below the whole grid (never on top of an image)."""
     from matplotlib.patches import Patch
-    ax.legend(handles=[Patch(facecolor=c, edgecolor="k", label=n) for n, c in LABEL_COLORS.items()], loc=loc, ncol=ncol, fontsize=8, frameon=True)
+    handles = [Patch(facecolor=c, edgecolor="k", label=n) for n, c in LABEL_COLORS.items()] + [Patch(facecolor=c, edgecolor="k", label=n) for n, c in (extra or {}).items()]
+    fig.legend(handles=handles, loc="lower center", ncol=len(handles), fontsize=9, frameon=False)
+    fig.tight_layout(rect=(0, 0.05, 1, 1))
 
 
 def label_rgba(lab2d: np.ndarray, ncr: int, ed: int, et: int, alpha: float = 0.55) -> np.ndarray:
@@ -126,8 +129,7 @@ def plot_dataset_samples(items: list[dict], out_path: str | Path, n: int = 3, se
             _show(axes[r, c], vol, f"{it['id']}\n{MOD_TITLES[m]}" if c == 0 else MOD_TITLES[m])
         _show(axes[r, 4], np.asarray(nib.load(it["image"][1]).dataobj[..., z], dtype=np.float32), "ground truth on T1ce",
               label_rgba(seg[..., z], it["ncr"], it["ed"], it["et"]))
-    _legend(axes[-1, 4], loc="upper center", ncol=1)
-    fig.tight_layout()
+    _figure_legend(fig)
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=120)
@@ -140,7 +142,6 @@ def plot_prediction_grid(samples: list[dict], out_path: str | Path, titles: list
 
     Images are shown on the model's working grid (RAS, foreground-cropped, z-scored per channel), axial slice with the largest ground-truth tumour area."""
     from matplotlib.colors import to_rgba
-    from matplotlib.patches import Patch
     from .evaluation import labels_from_regions
     plt = _plt()
     fig, axes = plt.subplots(len(samples), 5, figsize=(17, 3.6 * len(samples)), squeeze=False)
@@ -161,10 +162,7 @@ def plot_prediction_grid(samples: list[dict], out_path: str | Path, titles: list
         _show(axes[r, 2], t1ce, "ground truth", label_rgba(gl, s["ncr"], s["ed"], s["et"]))
         _show(axes[r, 3], t1ce, "model prediction", label_rgba(pl, s["ncr"], s["ed"], s["et"]))
         _show(axes[r, 4], t1ce, "whole-tumour agreement", err)
-    _legend(axes[-1, 2], loc="lower center", ncol=1)
-    axes[-1, 4].legend(handles=[Patch(facecolor="#bdbdbd", label="agreement"), Patch(facecolor="#d01c8b", label="false positive"), Patch(facecolor="#2c7bb6", label="false negative")],
-                       loc="lower center", fontsize=8, frameon=True)
-    fig.tight_layout()
+    _figure_legend(fig, {"whole-tumour agreement": "#bdbdbd", "false positive": "#d01c8b", "false negative": "#2c7bb6"})
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out, dpi=130)

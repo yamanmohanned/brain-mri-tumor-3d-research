@@ -114,11 +114,12 @@ def make_logger(paths: ExperimentPaths, name: str = "braintumor.colab.train") ->
 
 class Trainer:
     def __init__(self, cfg: ColabTrainConfig, paths: ExperimentPaths, train_items: list[dict], val_items: list[dict], manifest_sha256: str,
-                 dataset_name: str = "brats2023_gli", cache_root: str | Path = "/content/monai_cache"):
+                 dataset_name: str = "brats2023_gli", cache_root: str | Path = "/content/monai_cache", code_commit: str | None = None):
         self.cfg = dataclasses.replace(cfg)                      # never mutate the caller's config (adapt_batch edits batch/accum)
         self.effective_batch_requested = cfg.batch_size * cfg.accum_steps
         self.paths, self.train_items, self.val_items = paths.create(), train_items, val_items
         self.manifest_sha256, self.dataset_name, self.cache_root = manifest_sha256, dataset_name, Path(cache_root)
+        self.code_commit = code_commit                           # git commit of the repository this session runs (recorded in every checkpoint and session record)
         self.log = make_logger(paths)
         self.resumed_from: int | None = None
         self.history: list[dict] = []
@@ -209,7 +210,8 @@ class Trainer:
         return {"epoch": epoch, "model": {k: v.detach().cpu() for k, v in self.model.state_dict().items()}, "optimizer": self.opt.state_dict(),
                 "scheduler": self.sched.state_dict(), "scaler": self.scaler.state_dict(), "best_val_dice": self.best, "best_epoch": self.best_epoch,
                 "bad_checks": self.bad_checks, "history": self.history, "rng": capture_rng(), "config": {**cfg_to_dict(self.cfg), "effective_batch": self.effective_batch_requested,
-                "manifest_sha256": self.manifest_sha256}, "train_seconds_total": self.cum_seconds, "braintumor": str(__version__), "torch": str(torch.__version__)}
+                "manifest_sha256": self.manifest_sha256}, "train_seconds_total": self.cum_seconds, "braintumor": str(__version__), "torch": str(torch.__version__),
+                "code_commit": str(self.code_commit or "")}
 
     def _check_compat(self, ck: dict) -> None:
         saved = ck["config"]
@@ -240,6 +242,11 @@ class Trainer:
         self.cum_seconds = float(ck.get("train_seconds_total", 0.0))
         restore_rng(ck["rng"])
         self.resumed_from = int(ck["epoch"])
+        prev_commit = str(ck.get("code_commit") or "")
+        if prev_commit and self.code_commit and prev_commit != self.code_commit:
+            self.log.warning("CODE VERSION CHANGED since this checkpoint was written: %s -> %s. A scientifically continuous run needs identical training code "
+                             "(trainer.py, checkpointing.py, data.py, train.py, model.py). Check the commit diff on GitHub before trusting results; the change is recorded in logs/sessions.jsonl.",
+                             prev_commit[:10], self.code_commit[:10])
         if self.paths.history_csv.exists():                              # never lose the existing history file
             bk = self.paths.logs / "history_backups"
             bk.mkdir(exist_ok=True)
@@ -386,8 +393,9 @@ class Trainer:
         self.build()
         start = self.restore()
         atomic_write_json(self.paths.configurations / "config_resolved.json", {**cfg_to_dict(cfg), "effective_batch": self.effective_batch_requested,
-                          "manifest_sha256": self.manifest_sha256, "hardware": self.hw, "utc": utc_now(), "braintumor": __version__, "dataset": self.dataset_name,
+                          "manifest_sha256": self.manifest_sha256, "hardware": self.hw, "utc": utc_now(), "braintumor": __version__, "dataset": self.dataset_name, "code_commit": self.code_commit,
                           "n_train": len(self.train_items), "n_val": len(self.val_items)})
+        self._record_session(start)
         self.log.info("=" * 100)
         self.log.info("session start | experiment %s | device %s | %s | train %d / val %d patients | epochs %d (start at %d) | micro-batch %d x accum %d = effective %d",
                       cfg.experiment, self.device, self.hw.get("gpu", "cpu"), len(self.train_items), len(self.val_items), cfg.epochs, start, cfg.batch_size,
@@ -438,6 +446,19 @@ class Trainer:
                 self.writer.close()
                 self.writer = None
         return self._status(state, session_seconds=round(time.time() - t_session, 1))
+
+    def _record_session(self, start_epoch: int) -> None:
+        """Append-only record of every training session: when, which code version, where it resumed. Answers 'which code produced epochs N..M?'."""
+        rec = {"utc": utc_now(), "code_commit": self.code_commit, "start_epoch": start_epoch, "resumed_from": self.resumed_from, "device": str(self.device),
+               "gpu": self.hw.get("gpu"), "torch": str(torch.__version__), "braintumor": str(__version__), "manifest_sha256": self.manifest_sha256}
+        try:
+            import monai
+            rec["monai"] = str(monai.__version__)
+        except Exception:
+            pass
+        with open(self.paths.logs / "sessions.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+            f.flush()
 
     def _run_epoch(self, epoch: int, t_session: float) -> dict:
         cfg, dev = self.cfg, self.device

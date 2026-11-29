@@ -340,7 +340,10 @@ def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_
     # final checks of cell 30 + results
     assert all(ns2["fin"]), "cell 30 reported a failed check"
     assert "ALL CHECKS PASSED" in out2 and "good-token" not in out2
-    assert ns2["TEST_RES"]["n_patients"] == 3 and ns2["VAL_RES"]["n_patients"] == 3
+    assert ns2["TEST_RES"]["n_patients"] == 3 and ns2["VAL_RES"]["n_patients"] == 3 and ns2["TEST_RES"]["n_exams"] == 3
+    assert "3 exams from 3 patients" in out2
+    sess = [json.loads(l) for l in (paths_obj.logs / "sessions.jsonl").read_text().splitlines()]      # preflight scratch runs are not in the real experiment's log
+    assert [(x["start_epoch"], x["resumed_from"]) for x in sess] == [(1, None), (2, 1)] and sess[0]["code_commit"] == sess[1]["code_commit"] and sess[0]["code_commit"]
     assert list(paths_obj.reports.glob("*_report_*.md")) and list(paths_obj.reports.glob("*_summary_*.json"))
     assert len(list((paths_obj.predictions / "test").glob("*_pred.nii.gz"))) == 3
     assert len(json.loads((paths_obj.evaluation / "test_usage_log.json").read_text())["entries"]) == 1

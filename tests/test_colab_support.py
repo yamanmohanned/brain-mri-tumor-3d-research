@@ -741,3 +741,37 @@ def test_zip_uncompressed_size_comes_from_the_directory(world, tmp_path):
     expected = sum(f.stat().st_size for f in world["root"].rglob("*") if f.is_file())
     assert D.zip_uncompressed_bytes(zp) == expected
 
+
+# ------------------------------------------------------------------------------------------------ patient-level bootstrap + code-version traceability
+
+def test_patient_level_bootstrap_is_wider_when_follow_up_exams_are_correlated():
+    from braintumor.colab.evaluation import cluster_bootstrap_ci
+    from braintumor.metrics import bootstrap_ci
+    rng = np.random.default_rng(0)
+    patient_score = rng.uniform(0.3, 0.95, 60)                                          # 60 patients ...
+    values = np.repeat(patient_score, 2)                                               # ... each with two IDENTICAL follow-up exams (maximal correlation)
+    groups = np.repeat([f"BraTS-GLI-{i:05d}" for i in range(60)], 2)
+    naive, clustered = bootstrap_ci(values, n_boot=4000, seed=1), cluster_bootstrap_ci(values, groups, n_boot=4000, seed=1)
+    assert clustered["n_exams"] == 120 and clustered["n_patients"] == 60 and abs(clustered["mean"] - naive["mean"]) < 1e-12
+    assert (clustered["ci_high"] - clustered["ci_low"]) > 1.25 * (naive["ci_high"] - naive["ci_low"])          # exam-level resampling would be over-confident
+    # independent exams (one per patient): both methods agree
+    one = cluster_bootstrap_ci(patient_score, np.arange(60), n_boot=4000, seed=1)
+    assert abs((one["ci_high"] - one["ci_low"]) - (bootstrap_ci(patient_score, n_boot=4000, seed=1)["ci_high"] - bootstrap_ci(patient_score, n_boot=4000, seed=1)["ci_low"])) < 0.02
+    assert cluster_bootstrap_ci([np.nan, np.nan], ["a", "b"])["n_patients"] == 0                                 # undefined metrics are dropped, not crashed on
+
+
+@pytest.mark.slow
+def test_each_session_records_its_code_version_and_a_change_on_resume_is_flagged(items, tmp_path, capsys):
+    p = ExperimentPaths(tmp_path, "e").create()
+    Trainer(cpu_cfg(), p, items["train"], items["val"], "s", cache_root=tmp_path / "c", code_commit="a" * 40).fit(stop_after_epoch=1)
+    assert C.verify_checkpoint(p.latest_checkpoint)["code_commit"] == "a" * 40
+    capsys.readouterr()
+    Trainer(cpu_cfg(), p, items["train"], items["val"], "s", cache_root=tmp_path / "c", code_commit="b" * 40).fit(stop_after_epoch=2)
+    out = capsys.readouterr().out
+    assert "CODE VERSION CHANGED" in out and "aaaaaaaaaa -> bbbbbbbbbb" in out
+    sessions = [json.loads(l) for l in (p.logs / "sessions.jsonl").read_text().splitlines()]
+    assert [(x["code_commit"][0], x["start_epoch"], x["resumed_from"]) for x in sessions] == [("a", 1, None), ("b", 2, 1)]
+    assert json.loads((p.configurations / "config_resolved.json").read_text())["code_commit"] == "b" * 40
+    Trainer(cpu_cfg(), p, items["train"], items["val"], "s", cache_root=tmp_path / "c", code_commit="b" * 40).fit()        # same version: no warning
+    assert "CODE VERSION CHANGED" not in capsys.readouterr().out
+
