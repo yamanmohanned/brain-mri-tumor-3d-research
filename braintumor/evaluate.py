@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import sys
 import time
+import traceback
 from pathlib import Path
 
 import numpy as np
@@ -174,13 +176,21 @@ def evaluate(checkpoint: str, data_root: str = "", manifest: str = "", split: st
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(6, 4))
-        ax.boxplot([df[df.region == r].dice.dropna() for r in REGIONS], labels=REGIONS, showmeans=True)
+        ax.boxplot([df[df.region == r].dice.dropna() for r in REGIONS], showmeans=True)
+        # Set the tick labels explicitly instead of via boxplot(labels=...): that keyword was renamed `tick_labels` in matplotlib 3.9
+        # (deprecated) and removed in 3.11, whereas set_xticks(ticks, labels) behaves identically on every matplotlib >= 3.5.
+        ax.set_xticks(range(1, len(REGIONS) + 1), list(REGIONS))
         ax.set(ylabel="Dice", title=f"Per-patient Dice ({split}, n={len(ids)})", ylim=(0, 1))
         fig.tight_layout()
         fig.savefig(out / "dice_boxplot.png", dpi=120)
         plt.close(fig)
-    except Exception:
-        pass
+    except ImportError as exc:
+        print(f"WARNING: dice_boxplot.png was not written (matplotlib unavailable): {exc}", file=sys.stderr)
+    except Exception as exc:
+        # The plot is a convenience artifact: summary.json / failures.csv are already on disk and the checkpoint card below must still be
+        # updated, so a plotting failure must not abort the evaluation -- but it must never be silent either.
+        print(f"WARNING: dice_boxplot.png was not written ({type(exc).__name__}: {exc})", file=sys.stderr)
+        traceback.print_exc()
     if update_checkpoint_card:
         evals = read_card(checkpoint).get("evaluations", {})
         evals[split] = evaluation
