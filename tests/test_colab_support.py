@@ -679,3 +679,41 @@ def test_figures_are_written(runs, items, tmp_path):
     f3 = viz.plot_prediction_grid([s], tmp_path / "pred.png")
     for f in (f1, f2, f3):
         assert f.exists() and f.stat().st_size > 5000
+
+
+# ------------------------------------------------------------------------------------------------ GPU architecture rule (found on a real Colab L4)
+
+def test_gpu_architecture_rule_accepts_binary_compatible_builds_and_rejects_real_mismatches():
+    """A real Colab L4 (capability 8.9) was reported as unsupported because the torch wheel lists sm_86 but no 'sm_89'. CUDA binaries are compatible
+    within a major architecture (minor >= build minor), so the build runs fine; only genuine mismatches may be rejected."""
+    from braintumor.colab.hardware import arch_supported as ok
+    wheel = ["sm_80", "sm_86", "sm_90", "sm_100", "sm_120", "compute_120"]
+    assert ok((8, 9), wheel) and ok((8, 0), wheel) and ok((9, 0), wheel) and ok((10, 0), wheel)
+    assert not ok((8, 9), ["sm_90", "sm_100"])                 # nothing built for an 8.x device
+    assert not ok((7, 5), ["sm_80", "sm_86"])                  # older than every binary
+    assert not ok((8, 9), ["sm_90a"])                          # arch-specific binaries are valid for their exact capability only
+    assert ok((10, 0), ["sm_90", "compute_90"])                # PTX is JIT-compiled for newer devices
+    assert not ok((8, 9), ["compute_90"])                      # ... but never for older ones
+
+
+def test_compatibility_check_errors_only_when_a_real_cuda_kernel_fails(monkeypatch):
+    import torch
+    from braintumor.colab import hardware as H
+    l4 = {"torch": "2.14.1+cu130", "cuda_build": "13.0", "name": "NVIDIA L4", "capability": "8.9", "vram_total_gb": 22.0, "torch_arch_list": ["sm_80", "sm_86", "sm_90"]}
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(H, "gpu_report", lambda: {**l4, "arch_supported_by_torch": True, "cuda_kernel_ok": True})
+    assert not [i for i in H.check_compatibility(require_gpu=True) if i.level == "error"]
+    monkeypatch.setattr(H, "gpu_report", lambda: {**l4, "arch_supported_by_torch": False, "cuda_kernel_ok": True})   # unusual list, but kernels run
+    issues = H.check_compatibility(require_gpu=True)
+    assert not [i for i in issues if i.level == "error"] and any("kernel ran fine" in i.message for i in issues)
+    monkeypatch.setattr(H, "gpu_report", lambda: {**l4, "arch_supported_by_torch": False, "cuda_kernel_ok": False, "cuda_kernel_error": "RuntimeError: no kernel image"})
+    errs = [i for i in H.check_compatibility(require_gpu=True) if i.level == "error"]
+    assert errs and "no kernel image" in errs[0].message and "sm_86" in errs[0].message
+
+
+def test_recommend_compares_capability_numerically():
+    from braintumor.colab.hardware import recommend
+    blackwell = {"vram_free_gb": 30.0, "capability": "10.0", "bf16_supported": True}
+    r = recommend(blackwell, {"cpu_count": 12, "local_disk_free_gb": 200.0}, effective_batch=2)
+    assert r.micro_batch == 2 and any("bfloat16" in n for n in r.notes)          # "10.0" >= "8.0" is False as a string comparison
+

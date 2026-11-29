@@ -35,7 +35,7 @@ MONAI's `PersistentDataset` returns freshly computed items and cache hits with d
 | `configs/datasets.yaml` | + `brats2023_gli` entry, `verified: false` |
 | `braintumor/colab/*` | **new** supplementary package (8 modules) |
 | `notebooks/colab_seg_resnet_brats2023.ipynb` | **new** |
-| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (48 tests) |
+| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (53 tests) |
 | `docs/COLAB_MIGRATION.md` | **new** (this file) |
 
 Nothing else is modified.
@@ -89,7 +89,7 @@ Only the MONAI cache (rebuildable) is on local `/content`.
 
 ## 8. What was verified, and what could not be
 
-**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 48 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
+**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 53 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
 
 **Not verifiable here — please watch these on first use:**
 1. **Live Synapse calls** (login, `Project.walk`, `get`): the sandbox cannot reach Synapse. The adapter was checked against the installed `synapseclient` 4.15 signatures only. The exact training-archive entity id was **not** confirmed; the notebook discovers it and stops if ambiguous.

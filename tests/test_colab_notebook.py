@@ -88,6 +88,44 @@ def test_deprecated_synapse_calls_are_not_used_anywhere():
         assert not re.search(r"\bsyn\.get\(|\.getChildren\(|syncFromSynapse\(|import synapseutils|Synapse\.get\b", re.sub(r"(?s)\"\"\".*?\"\"\"", "", code)), f"deprecated call in {f.name}"
 
 
+def _run_cell3_with_fake_gpu(monkeypatch, kernels_work: bool, arch_list):
+    """Execute the REAL cell-3 code with a simulated Ada GPU (sm_89, 22 GB) whose torch build has no 'sm_89' entry."""
+    import torch
+    _, cells = load_cells()
+    props = types.SimpleNamespace(name="NVIDIA L4", major=8, minor=9, total_memory=23034 * 2 ** 20)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda i: props)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda i: (21.8 * 2 ** 30, 22.0 * 2 ** 30))
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "get_arch_list", lambda: list(arch_list))
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    real_ones = torch.ones
+
+    def fake_ones(*a, device=None, **k):
+        if not kernels_work:
+            raise RuntimeError("CUDA error: no kernel image is available for execution on the device")
+        return real_ones(*a, **k)
+    monkeypatch.setattr(torch, "ones", fake_ones)
+    ns = {"__name__": "__main__", "ALLOW_CPU_FOR_TESTING": False, "BATCH_SIZE": 2, "GB": 2 ** 30}
+    exec(compile(cells[2]["code"], "<notebook cell 3>", "exec"), ns)
+    return ns
+
+
+def test_cell3_accepts_an_ada_gpu_that_has_no_exact_sm89_entry(monkeypatch, capsys):
+    """Regression for the real Colab L4: 'sm_89 NOT in this torch build!' was printed although sm_86 binaries run on it (and cell 8 then aborted)."""
+    ns = _run_cell3_with_fake_gpu(monkeypatch, kernels_work=True, arch_list=["sm_80", "sm_86", "sm_90", "sm_100"])
+    out = capsys.readouterr().out
+    assert ns["GPU_AVAILABLE"] and "NOT in this torch build" not in out
+    assert "CUDA kernel test : OK" in out and "sm_80 sm_86 sm_90 sm_100" in out and "8.9" in out
+    assert "micro-batch 2 x gradient accumulation 1 = effective batch 2" in out        # no longer claims micro-batch 4 for an effective batch of 2
+
+
+def test_cell3_stops_with_advice_when_kernels_really_cannot_run(monkeypatch, capsys):
+    with pytest.raises(RuntimeError, match="cannot run kernels.*Disconnect and delete runtime"):
+        _run_cell3_with_fake_gpu(monkeypatch, kernels_work=False, arch_list=["sm_90"])
+    assert "FAILED" in capsys.readouterr().out
+
+
 # ------------------------------------------------------------------------------------------------ execution harness
 
 @pytest.fixture(scope="module")

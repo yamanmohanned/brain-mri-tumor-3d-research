@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib.metadata as md
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,41 @@ def _version_tuple(v: str) -> tuple:
         digits = "".join(ch for ch in part if ch.isdigit())
         out.append(int(digits) if digits else 0)
     return tuple(out)
+
+
+def arch_supported(capability: tuple, arch_list: list) -> bool:
+    """Can a device of ``capability`` (major, minor) run a torch build compiled for ``arch_list`` (``torch.cuda.get_arch_list()``)?
+
+    CUDA binaries (``sm_XY``) run on any device of the SAME major architecture with minor >= Y, so an sm_86 binary runs on an sm_89 GPU (Ada, e.g. L4):
+    PyTorch wheels usually ship sm_86 but not sm_89, and an exact-string match would wrongly reject them. PTX (``compute_XY``) is JIT-compiled for any
+    device with capability >= XY. Arch-specific variants (``sm_90a``) are valid for that exact capability only."""
+    major, minor = capability
+    for a in arch_list:
+        m = re.fullmatch(r"(sm|compute)_(\d+?)(\d)([af]?)", a)
+        if not m:
+            continue
+        kind, mj, mn, suffix = m.group(1), int(m.group(2)), int(m.group(3)), m.group(4)
+        if suffix:
+            if kind == "sm" and (mj, mn) == (major, minor):
+                return True
+        elif kind == "sm" and mj == major and mn <= minor:
+            return True
+        elif kind == "compute" and (mj, mn) <= (major, minor):
+            return True
+    return False
+
+
+def cuda_kernel_works(device: int = 0) -> tuple:
+    """The definitive hardware test: actually launch kernels. Returns (ok, error text)."""
+    import torch
+    try:
+        x = torch.ones(1024, device=f"cuda:{device}")
+        ok = float((x * 2).sum().item()) == 2048.0
+        y = torch.nn.functional.conv3d(torch.ones(1, 1, 8, 8, 8, device=f"cuda:{device}"), torch.ones(1, 1, 3, 3, 3, device=f"cuda:{device}"))
+        torch.cuda.synchronize(device)
+        return bool(ok and torch.isfinite(y).all()), ""
+    except Exception as exc:                     # no kernel image for this device, driver problem, ...
+        return False, f"{type(exc).__name__}: {str(exc)[:200]}"
 
 
 def nvidia_smi_summary() -> str:
@@ -42,10 +78,12 @@ def gpu_report() -> dict:
         return info
     p = torch.cuda.get_device_properties(0)
     free, total = torch.cuda.mem_get_info(0)
-    arch = f"sm_{p.major}{p.minor}"
+    arch_list = list(torch.cuda.get_arch_list())
+    kernel_ok, kernel_err = cuda_kernel_works(0)
     info.update(
+        torch_arch_list=arch_list, cuda_kernel_ok=kernel_ok, cuda_kernel_error=kernel_err,
         name=p.name, vram_total_gb=round(total / GB, 2), vram_free_gb=round(free / GB, 2), capability=f"{p.major}.{p.minor}", n_gpus=torch.cuda.device_count(),
-        sm_count=p.multi_processor_count, arch_supported_by_torch=(arch in torch.cuda.get_arch_list()) or (f"compute_{p.major}{p.minor}" in torch.cuda.get_arch_list()),
+        sm_count=p.multi_processor_count, arch_supported_by_torch=arch_supported((p.major, p.minor), arch_list),
         bf16_supported=bool(torch.cuda.is_bf16_supported()), tf32_capable=p.major >= 8)
     return info
 
@@ -118,8 +156,12 @@ def check_compatibility(require_gpu: bool = True) -> list[CompatIssue]:
             issues.append(CompatIssue("error", "no CUDA GPU visible to torch (Runtime > Change runtime type > select a GPU, then reconnect)"))
         else:
             g = gpu_report()
-            if not g.get("arch_supported_by_torch", True):
-                issues.append(CompatIssue("error", f"this torch build ({g['torch']}, CUDA {g['cuda_build']}) has no kernels for {g['name']} (sm_{g['capability'].replace('.', '')})"))
+            if not g.get("cuda_kernel_ok", False):
+                issues.append(CompatIssue("error", f"a real CUDA kernel failed on {g['name']} with torch {g['torch']} (CUDA {g['cuda_build']}): {g.get('cuda_kernel_error')}. "
+                                                   f"Kernels in this build: {', '.join(g.get('torch_arch_list', []))}"))
+            elif not g.get("arch_supported_by_torch", True):
+                issues.append(CompatIssue("warning", f"{g['name']} (capability {g['capability']}) is not covered by the listed kernels of this torch build "
+                                                     f"({', '.join(g.get('torch_arch_list', []))}) but a real CUDA kernel ran fine - continuing"))
             if g.get("vram_total_gb", 99) < 8:
                 issues.append(CompatIssue("warning", f"only {g['vram_total_gb']} GB VRAM: 128^3 patches need micro-batch 1 (+ gradient accumulation)"))
     return issues
@@ -192,7 +234,8 @@ def recommend(gpu: dict, system: dict, effective_batch: int = 2, n_train: int = 
     workers = max(2, min(cpus, 8))
     if cpus <= 2:
         notes.append("2 vCPUs: data augmentation will probably be the bottleneck (a High-RAM / more-CPU runtime helps more than a bigger GPU)")
-    amp = "bfloat16" if gpu.get("bf16_supported") and gpu.get("capability", "0.0") >= "8.0" else "float16"
+    cap = tuple(int(x) for x in str(gpu.get("capability", "0.0")).split("."))
+    amp = "bfloat16" if gpu.get("bf16_supported") and cap >= (8, 0) else "float16"
     if amp == "bfloat16":
         notes.append("Ampere+ GPU: bfloat16 is available (no GradScaler needed), but the repo's recipe is float16 + GradScaler, so float16 stays the default")
         amp = "float16"
