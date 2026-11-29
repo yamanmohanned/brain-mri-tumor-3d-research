@@ -224,9 +224,13 @@ def run_notebook(cells, ns, upto: int, extra: dict, before: dict | None = None, 
 
 
 @pytest.mark.slow
-def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("scenario", ["roomy_drive", "small_drive_auto_local"])
+def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_path, monkeypatch, capsys, scenario):
+    """roomy_drive: everything on Drive. small_drive_auto_local: the free-15-GB-Drive case - only 2.5 GiB free on Drive, so cell 12 must unzip onto the VM's
+    local disk, and after a simulated runtime recycle the second session must re-extract from the verified zip WITHOUT logging in or downloading again."""
     pytest.importorskip("IPython")
     import os
+    import shutil
     from braintumor.colab import dataset_prep as DP
     from braintumor.colab import synapse_data as SD
     _, cells = load_cells()
@@ -240,7 +244,16 @@ def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_
     calls: list = []
     monkeypatch.setattr(SD, "RealSynapseBackend", make_fake_backend(staged, calls))
     monkeypatch.setattr(DP, "check_case_count", lambda n, expected=24: f"{n} complete cases (test archive)")
-    paths = {"DRIVE_MOUNT": f'"{tmp_path / "drive"}"', "LOCAL_CACHE_DIR": f'"{tmp_path / "cache"}"', "REPO_DIR": f'"{ROOT}"'}
+    local_data = tmp_path / "vm_local" / "brats2023_extracted"
+    paths = {"DRIVE_MOUNT": f'"{tmp_path / "drive"}"', "LOCAL_CACHE_DIR": f'"{tmp_path / "cache"}"', "REPO_DIR": f'"{ROOT}"', "LOCAL_DATA_DIR": f'"{local_data}"'}
+    small_drive = scenario == "small_drive_auto_local"
+    if small_drive:
+        real_usage = shutil.disk_usage
+
+        def tight_drive(p):
+            u = real_usage(p)
+            return u._replace(free=int(2.5 * 2 ** 30)) if str(p).startswith(str(tmp_path / "drive")) else u
+        monkeypatch.setattr(shutil, "disk_usage", tight_drive)
 
     # ---------------- session 1: setup, download, preflight, training that gets cut off after epoch 1 (time budget stands in for the disconnect)
     ns1 = {"__name__": "__main__"}
@@ -252,6 +265,10 @@ def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_
     assert {k: len(v) for k, v in ns1["S"].items()} == {"train": 18, "val": 3, "test": 3}, {k: len(v) for k, v in ns1["S"].items()}
     assert ns1["PREFLIGHT"]["passed"] and ns1["RESULT"]["state"] == "paused_time_budget" and ns1["RESULT"]["last_completed_epoch"] == 1
     paths_obj = ns1["PATHS"]
+    if small_drive:
+        assert str(ns1["EXTRACT_DIR"]).startswith(str(local_data)) and not any(paths_obj.extracted.glob("*")), "nothing may be unzipped onto the small Drive"
+    else:
+        assert str(ns1["EXTRACT_DIR"]).startswith(str(paths_obj.extracted))
     assert paths_obj.latest_checkpoint.exists() and not (paths_obj.checkpoints / "checkpoint_epoch_002.pth").exists()
     split_sha = ns1["SPLIT"]["file_sha256"]
     out1 = capsys.readouterr().out
@@ -262,11 +279,21 @@ def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_
     # ---------------- session 2: brand-new namespace (= reconnected runtime), whole notebook again, now without the time budget
     calls.clear()
     monkeypatch.setattr(SD, "RealSynapseBackend", make_fake_backend(staged, calls))
+    if small_drive:                                                                           # the VM is recycled: local disk (data + cache) is gone, Drive stays
+        shutil.rmtree(local_data.parent, ignore_errors=True)
+        shutil.rmtree(tmp_path / "cache", ignore_errors=True)
+        assert not local_data.exists()
     ns2 = {"__name__": "__main__"}
     run_notebook(cells, ns2, 30, {**paths, "MAX_HOURS_PER_SESSION": "0.0"})
     out2 = capsys.readouterr().out
-    assert calls == [] and ns2["BACKEND"] is None and ns2["DATASET_READY"], "the second session must not log in or download again"
+    assert calls == [] and ns2["BACKEND"] is None, "the second session must not log in or download again"
     assert "Synapse login skipped" in out2 and "re-using the saved split" in out2 and "preflight:" in out2 and "not repeated" in out2
+    if small_drive:
+        assert not ns2["DATASET_READY"] and ns2["EXTRACTION"]["skipped"] is False and str(ns2["EXTRACT_DIR"]).startswith(str(local_data))
+        assert "Drive has only 2.5 GiB free" in out2 and "verified archive stays on Drive" in out2 and "NOTE: less than 30 GB free" in out2
+        assert ns2["MANIFEST"]["data_root"].startswith(str(local_data))
+    else:
+        assert ns2["DATASET_READY"]
     assert ns2["SPLIT"]["file_sha256"] == split_sha and not ns2["SPLIT_CREATED"]
     assert ns2["TRAINER"].resumed_from == 1 and ns2["RESULT"]["state"] == "completed" and ns2["RESULT"]["last_completed_epoch"] == 3
     assert "RESUMED from latest_checkpoint.pth: last completed epoch 1" in out2

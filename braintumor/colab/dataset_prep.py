@@ -93,6 +93,33 @@ def extract_zip(zip_path: str | Path, dest_dir: str | Path, *, log: Callable[[st
     return {**info, "dest": str(dest)}
 
 
+def zip_uncompressed_bytes(zip_path: str | Path) -> int:
+    """Total size of all members once extracted (from the archive's directory; reads no data)."""
+    with zipfile.ZipFile(zip_path) as zf:
+        return sum(i.file_size for i in zf.infolist() if not i.is_dir() and not i.filename.startswith("__MACOSX/") and not Path(i.filename).name.startswith("."))
+
+
+def choose_extract_dir(mode: str, drive_dir: str | Path, local_dir: str | Path, uncompressed_bytes: int, drive_free_bytes: int, *, drive_has_extraction: bool = False,
+                       reserve_bytes: int = 3 * 2 ** 30) -> tuple[Path, str]:
+    """Where to extract: ``drive`` / ``local`` force a location; ``auto`` uses Drive only if the unzipped data fit AND leave ``reserve_bytes`` for checkpoints,
+    logs and reports (a free 15 GB Drive cannot hold a 12 GB archive plus its 12 GB extraction). An extraction already started on Drive is resumed there."""
+    drive_dir, local_dir = Path(drive_dir), Path(local_dir)
+    gib = 2 ** 30
+    if mode == "drive":
+        return drive_dir, "Drive (forced by EXTRACT_MODE)"
+    if mode == "local":
+        return local_dir, "local VM disk (forced by EXTRACT_MODE)"
+    if mode != "auto":
+        raise ValueError("EXTRACT_MODE must be 'auto', 'drive' or 'local'")
+    if drive_has_extraction:
+        return drive_dir, "Drive (an extraction already exists there: resuming it)"
+    need = int(uncompressed_bytes * 1.05) + reserve_bytes
+    if drive_free_bytes >= need:
+        return drive_dir, f"Drive: {drive_free_bytes / gib:.0f} GiB free >= {need / gib:.0f} GiB needed (unzipped data + {reserve_bytes / gib:.0f} GiB for checkpoints/results)"
+    return local_dir, (f"local VM disk: Drive has only {drive_free_bytes / gib:.1f} GiB free but the unzipped data (+ {reserve_bytes / gib:.0f} GiB for checkpoints/results) "
+                       f"need {need / gib:.1f} GiB. The verified archive stays on Drive; after a runtime reset it is simply extracted again (minutes)")
+
+
 # --------------------------------------------------------------------------------------------- discovery + scan
 
 def load_repo_spec(name: str = DATASET_NAME) -> DatasetSpec:

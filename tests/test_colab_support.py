@@ -717,3 +717,27 @@ def test_recommend_compares_capability_numerically():
     r = recommend(blackwell, {"cpu_count": 12, "local_disk_free_gb": 200.0}, effective_batch=2)
     assert r.micro_batch == 2 and any("bfloat16" in n for n in r.notes)          # "10.0" >= "8.0" is False as a string comparison
 
+
+# ------------------------------------------------------------------------------------------------ extraction target (free 15 GB Drive vs. a 12 GB archive)
+
+def test_extraction_target_depends_on_drive_capacity():
+    gib = 2 ** 30
+    drive, local = Path("/d/extracted"), Path("/content/x")
+    pick = lambda mode, unz, free, **kw: D.choose_extract_dir(mode, drive, local, unz, free, **kw)
+    assert pick("drive", 12 * gib, 1 * gib)[0] == drive and pick("local", 12 * gib, 500 * gib)[0] == local          # forced modes are obeyed
+    d, why = pick("auto", 12 * gib, 100 * gib)
+    assert d == drive and "100 GiB free" in why                                                                      # roomy Drive: original layout
+    d, why = pick("auto", int(12.3 * gib), int(2.7 * gib))                                                           # the real case: 15 GB Drive after the 12.3 GiB download
+    assert d == local and "only 2.7 GiB free" in why and "verified archive stays on Drive" in why
+    assert pick("auto", 12 * gib, int(14 * gib))[0] == local                                                         # fits, but leaves < 3 GiB for checkpoints/results
+    assert pick("auto", 12 * gib, 2 * gib, drive_has_extraction=True)[0] == drive                                    # never abandon an extraction already started on Drive
+    with pytest.raises(ValueError):
+        pick("sometimes", 1, 1)
+
+
+def test_zip_uncompressed_size_comes_from_the_directory(world, tmp_path):
+    zp = tmp_path / "t.zip"
+    _zip_dir(world["root"], zp)
+    expected = sum(f.stat().st_size for f in world["root"].rglob("*") if f.is_file())
+    assert D.zip_uncompressed_bytes(zp) == expected
+

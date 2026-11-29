@@ -35,7 +35,7 @@ MONAI's `PersistentDataset` returns freshly computed items and cache hits with d
 | `configs/datasets.yaml` | + `brats2023_gli` entry, `verified: false` |
 | `braintumor/colab/*` | **new** supplementary package (8 modules) |
 | `notebooks/colab_seg_resnet_brats2023.ipynb` | **new** |
-| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (53 tests) |
+| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (56 tests) |
 | `docs/COLAB_MIGRATION.md` | **new** (this file) |
 
 Nothing else is modified.
@@ -70,6 +70,10 @@ BraTS 2023 requires that **you** obtain access: request via the BraTS data-acces
 * Cell 10: walks the project for the glioma **training** archive (`ASNR-MICCAI-BraTS2023-GLI-Challenge-TrainingData.zip` per the public repositories using it; the pattern is deliberately a little looser), lists candidates, **refuses to guess** if several match (then set `SYNAPSE_ENTITY_ID`), checks free Drive space, downloads with retries/backoff, verifies md5/size, records them in `dataset/raw/download_record.json`. An existing verified file is never downloaded again.
 * Cells 11–13: archive integrity (per-modality file counts), resumable extraction, scan of all cases, `dataset_manifest.json`.
 
+**Confirmed on a real run (2026-11-29, Colab L4):** the project walk found exactly one candidate, `syn51514132` = `ASNR-MICCAI-BraTS2023-GLI-Challenge-TrainingData.zip` (folder `BraTS 2023 Challenge/Data/BraTS-GLI`), 12.27 GiB, md5 `1abc1e06776230cc440977e4472dd5e1` (matched Synapse after download); the archive has 6255 members = **1251 cases x 5 files** (t1n, t1c, t2w, t2f, seg).
+
+**Drive budget.** The archive is ~12.3 GiB. Unzipped on Drive it needs ~12.3 GiB more, plus ~2 GiB for checkpoints, logs and reports. A free 15 GB Drive therefore cannot hold both. `EXTRACT_MODE` (cell 1) controls this: `"auto"` (default) unzips on Drive only if the data fit **and** leave 3 GiB free, otherwise onto the VM's local disk (`LOCAL_DATA_DIR`, fast, temporary). The verified zip always stays on Drive; after a runtime reset cells 9-12 skip the Synapse login and simply unzip again (minutes). For a 150-epoch run a larger Google One plan is the comfortable option; with 15 GB the zip + results leave only ~1 GiB of slack.
+
 ## 6. Resuming training
 Reconnect → run the notebook from cell 1. Finished work is skipped; cell 23 loads the newest checkpoint that loads and validates (`latest_checkpoint.pth` → `.prev.pth` → newest `checkpoint_epoch_NNN.pth`) and continues at the next epoch with model, optimiser, scheduler, GradScaler, best score, early-stopping counter, history and RNG states restored. Settings that define the experiment cannot silently change on resume (explicit `ALLOW_CONFIG_CHANGE_ON_RESUME`), and a different split file is always refused. `MAX_HOURS_PER_SESSION` stops cleanly after the epoch that crosses the budget.
 
@@ -89,11 +93,11 @@ Only the MONAI cache (rebuildable) is on local `/content`.
 
 ## 8. What was verified, and what could not be
 
-**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 53 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
+**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 56 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
 
 **Not verifiable here — please watch these on first use:**
-1. **Live Synapse calls** (login, `Project.walk`, `get`): the sandbox cannot reach Synapse. The adapter was checked against the installed `synapseclient` 4.15 signatures only. The exact training-archive entity id was **not** confirmed; the notebook discovers it and stops if ambiguous.
-2. **GPU behaviour and speed** (VRAM headroom, AMP, real epoch time, Drive write time). Nothing is promised: cell 22 measures a speed estimate and training prints real timings.
+1. **Live Synapse calls:** the sandbox could not reach Synapse, but the first real Colab run confirmed login with a personal access token, `Project.walk`, discovery of the training archive, the download and the md5 check (see section 5). Not yet exercised live: the retry path after a mid-download disconnect.
+2. **GPU behaviour and speed** (VRAM headroom, AMP, real epoch time, Drive write time). A first Colab run on an L4 (compute capability 8.9) showed that the torch build lists `sm_86` but no `sm_89`; the earlier exact-name check wrongly rejected it (fixed: the test is now a real kernel launch). Nothing is promised about speed: cell 22 measures an estimate and training prints real timings.
 3. **Colab specifics** (Secrets prompt, Drive mount, pre-installed package versions, local disk size for the MONAI cache — cell 17 projects the cache size and warns).
 4. **Real BraTS 2023 file layout** beyond the documented `BraTS-GLI-NNNNN-NNN-{t1n,t1c,t2w,t2f,seg}.nii.gz`; cells 11–13 fail loudly if it differs.
 
