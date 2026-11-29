@@ -126,6 +126,42 @@ def test_cell3_stops_with_advice_when_kernels_really_cannot_run(monkeypatch, cap
     assert "FAILED" in capsys.readouterr().out
 
 
+def test_cell6_stops_when_the_repo_is_updated_under_already_loaded_code(tmp_path, monkeypatch):
+    """Real Colab failure: the repo was updated by re-running cell 6, but Python still held the OLD braintumor modules, so cell 12 died with
+    "module 'braintumor.colab.dataset_prep' has no attribute 'zip_uncompressed_bytes'". The cell must refuse to continue and say how to fix it."""
+    import os
+    import subprocess
+    _, cells = load_cells()
+    cell6 = next(c for c in cells if c["n"] == 6)["code"]
+    gh = tmp_path / "gh" / "someone" / "repo.git"
+    work = tmp_path / "work"
+    def git(*a, cwd):                                                                     # cwd is mandatory: a forgotten one would touch the real checkout
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "init.defaultBranch=main", *a], cwd=cwd, check=True, capture_output=True, text=True)
+    gh.parent.mkdir(parents=True)
+    git("init", "--bare", str(gh), cwd=tmp_path)
+    git("clone", str(gh), str(work), cwd=tmp_path)
+    (work / "marker.txt").write_text("one")
+    git("add", "marker.txt", cwd=work)
+    git("commit", "-m", "one", cwd=work)
+    git("push", "origin", "HEAD:main", cwd=work)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")                                           # the notebook's https://github.com/... URL -> the local bare repo
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.file://{tmp_path / 'gh'}/.insteadOf")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    ns = lambda: {"__name__": "__main__", "os": os, "sys": sys, "GITHUB_REPO": "someone/repo", "REPO_REF": "main", "REPO_DIR": str(tmp_path / "vm_repo"), "UPDATE_REPO_ON_RERUN": True}
+
+    exec(compile(cell6, "<cell 6 first run>", "exec"), ns())                              # fresh clone: nothing to be stale about
+    exec(compile(cell6, "<cell 6 rerun, no change>", "exec"), ns())                       # same commit: fine
+    (work / "marker.txt").write_text("two")
+    git("commit", "-am", "two", cwd=work)
+    git("push", "origin", "HEAD:main", cwd=work)
+    assert any(m.startswith("braintumor") for m in sys.modules)                           # old code is loaded in this process, as in the Colab kernel
+    with pytest.raises(RuntimeError, match=r"updated \(\w+ -> \w+\) while the OLD code is still loaded.*Restart session.*from cell 1"):
+        exec(compile(cell6, "<cell 6 after update>", "exec"), ns())
+    exec(compile(cell6, "<cell 6 again>", "exec"), ns())                                  # repo now already at the new commit: no further complaint
+
+
 # ------------------------------------------------------------------------------------------------ execution harness
 
 @pytest.fixture(scope="module")

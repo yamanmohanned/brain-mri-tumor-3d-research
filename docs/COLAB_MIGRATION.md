@@ -35,7 +35,7 @@ MONAI's `PersistentDataset` returns freshly computed items and cache hits with d
 | `configs/datasets.yaml` | + `brats2023_gli` entry, `verified: false` |
 | `braintumor/colab/*` | **new** supplementary package (8 modules) |
 | `notebooks/colab_seg_resnet_brats2023.ipynb` | **new** |
-| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (56 tests) |
+| `tests/test_colab_support.py`, `tests/test_colab_notebook.py` | **new** (57 tests) |
 | `docs/COLAB_MIGRATION.md` | **new** (this file) |
 
 Nothing else is modified.
@@ -77,6 +77,8 @@ BraTS 2023 requires that **you** obtain access: request via the BraTS data-acces
 ## 6. Resuming training
 Reconnect → run the notebook from cell 1. Finished work is skipped; cell 23 loads the newest checkpoint that loads and validates (`latest_checkpoint.pth` → `.prev.pth` → newest `checkpoint_epoch_NNN.pth`) and continues at the next epoch with model, optimiser, scheduler, GradScaler, best score, early-stopping counter, history and RNG states restored. Settings that define the experiment cannot silently change on resume (explicit `ALLOW_CONFIG_CHANGE_ON_RESUME`), and a different split file is always refused. `MAX_HOURS_PER_SESSION` stops cleanly after the epoch that crosses the budget.
 
+**After a repository update, restart the Python session.** Cell 6 re-fetches the newest commit of `REPO_REF`, but Python keeps already-imported modules in memory, so later cells could run old code (`module ... has no attribute ...`). Cell 6 now detects this (repository changed while old code is loaded) and stops with the instruction *Runtime ▸ Restart session*, then run again from cell 1. Drive and the VM disk are kept; finished steps are skipped.
+
 ## 7. Where results are stored (`MyDrive/Brain_Tumor_Research/`)
 ```
 dataset/raw/  extracted/  processed/(patient_split.json, scan_cache.json, datasets_runtime.yaml)   dataset/dataset_manifest.json
@@ -93,7 +95,7 @@ Only the MONAI cache (rebuildable) is on local `/content`.
 
 ## 8. What was verified, and what could not be
 
-**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 56 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
+**Verified here (CPU, synthetic BraTS-2023-structured phantoms, torch 2.15 / MONAI 1.6.2):** all 57 new tests (atomic/verified checkpoints, truncated-file fall-back, NaN refusal, RNG round-trip, interrupt-and-resume ≡ uninterrupted run, resume with a half-built cache, time-budget pause, config-change refusal, download skip/retry/quarantine/redaction with a fake backend, resumable and zip-slip-safe extraction, label-convention gate, patient-level split, test-set reuse guard, figures) and an **end-to-end execution of all 30 notebook cells in two sessions** (download once, simulated disconnect, second session skips login/download/split and resumes at epoch 2 to completion; final audit all PASS). The repository's own training/data/metrics tests still pass (the one pre-existing matplotlib-3.11 failure is item 12 above).
 
 **Not verifiable here — please watch these on first use:**
 1. **Live Synapse calls:** the sandbox could not reach Synapse, but the first real Colab run confirmed login with a personal access token, `Project.walk`, discovery of the training archive, the download and the md5 check (see section 5). Not yet exercised live: the retry path after a mid-download disconnect.
