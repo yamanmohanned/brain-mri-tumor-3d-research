@@ -1,0 +1,253 @@
+"""notebooks/colab_seg_resnet_brats2023.ipynb: structure checks and an END-TO-END execution of all 30 cells on tiny synthetic BraTS-2023-style data.
+
+The execution test stubs only what cannot exist outside Colab (``google.colab.drive`` / ``userdata``) and replaces the Synapse network client by a fake that
+serves a local zip through the same backend protocol. It runs the notebook twice - the second time in a fresh namespace after a simulated disconnect - and checks
+that the second session skips finished work and RESUMES training instead of restarting. Synthetic data: this verifies the notebook's logic, not any model.
+"""
+import ast
+import json
+import re
+import sys
+import types
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+NB = ROOT / "notebooks" / "colab_seg_resnet_brats2023.ipynb"
+
+EXPECTED_TITLES = [
+    "Project introduction and experiment configuration", "Google Colab environment verification", "GPU detection", "Secure secrets configuration", "Google Drive mounting",
+    "GitHub repository cloning and authentication", "Dependency installation", "Environment compatibility verification", "Dataset authentication", "Dataset download",
+    "Download integrity verification", "Dataset extraction", "Dataset organization and manifest generation", "Dataset inspection", "Patient-level train/validation/test split",
+    "Preprocessing and transformations", "DataLoader configuration", "Model initialization", "Loss and optimizer configuration", "Training and validation functions",
+    "Checkpointing system", "Automatic resume system", "Main training loop", "Training monitoring and TensorBoard", "Training visualization", "Best model loading",
+    "Final test evaluation", "Prediction visualization", "Exporting experiment results", "Final experiment summary and verification"]
+
+
+def load_cells():
+    nb = json.loads(NB.read_text(encoding="utf-8"))
+    cells = nb["cells"]
+    out, current = [], None
+    for c in cells:
+        text = "".join(c["source"])
+        if c["cell_type"] == "markdown":
+            m = re.match(r"## Cell (\d+) - (.+)", text)
+            current = (int(m.group(1)), m.group(2).split("\n")[0].strip(), text) if m else None
+        elif current:
+            out.append({"n": current[0], "title": current[1], "markdown": current[2], "code": text})
+            current = None
+    return nb, out
+
+
+# ------------------------------------------------------------------------------------------------ static checks
+
+def test_notebook_has_the_30_cells_in_the_required_order():
+    nb, cells = load_cells()
+    assert nb["nbformat"] == 4 and nb["metadata"]["accelerator"] == "GPU"
+    assert [c["n"] for c in cells] == list(range(1, 31))
+    for c, title in zip(cells, EXPECTED_TITLES):
+        assert title.lower() in c["title"].lower(), (c["n"], c["title"], title)
+
+
+def test_every_cell_documents_purpose_expected_output_and_user_action_and_has_code():
+    _, cells = load_cells()
+    for c in cells:
+        for key in ("**Purpose.**", "**Expected output.**", "**Your action.**"):
+            assert key in c["markdown"], (c["n"], key)
+        assert len(c["code"].strip().splitlines()) >= 4, c["n"]
+
+
+def test_every_code_cell_is_valid_python_without_placeholders():
+    _, cells = load_cells()
+    for c in cells:
+        ast.parse(c["code"], filename=f"cell {c['n']}")
+        assert not re.search(r"(?i)add your code here|\bTODO\b|\bFIXME\b|<your[- ]token>|pass\s*#\s*placeholder", c["code"]), c["n"]
+        assert not re.search(r"^\s*[%!]", c["code"], re.M), f"cell {c['n']} uses IPython magics (keep cells plain Python)"
+
+
+def test_no_secret_is_hardcoded_or_printed():
+    _, cells = load_cells()
+    raw = NB.read_text(encoding="utf-8")
+    assert not re.search(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}|syn[0-9]{6,}\s*[:=]\s*['\"][A-Za-z0-9]{30,}", raw)
+    for c in cells:
+        code = c["code"]
+        assert not re.search(r"(?i)print\(.*(token|\b_tok\b|b64)", code), f"cell {c['n']} may print a secret"
+        assert not re.search(r"x-access-token:[^@\s]*@", code), "a token must not be placed in a URL"
+    secret_names = set(re.findall(r"userdata\.get\(\s*[\"'](\w+)[\"']", raw)) | set(re.findall(r"get_secret\(\s*[\"'](\w+)[\"']", raw))
+    assert secret_names <= {"GITHUB_TOKEN", "SYNAPSE_AUTH_TOKEN"}
+
+
+def test_deprecated_synapse_calls_are_not_used_anywhere():
+    files = [NB, *sorted((ROOT / "braintumor" / "colab").glob("*.py"))]
+    for f in files:
+        txt = f.read_text(encoding="utf-8")
+        code = "\n".join(l for l in txt.splitlines() if not l.strip().startswith(("#", '"""', "*", "(``")))
+        assert not re.search(r"\bsyn\.get\(|\.getChildren\(|syncFromSynapse\(|import synapseutils|Synapse\.get\b", re.sub(r"(?s)\"\"\".*?\"\"\"", "", code)), f"deprecated call in {f.name}"
+
+
+# ------------------------------------------------------------------------------------------------ execution harness
+
+@pytest.fixture(scope="module")
+def staged(tmp_path_factory):
+    """A tiny BraTS-2023-style archive + a fake Synapse backend serving it."""
+    from tests.test_colab_support import _zip_dir, case_ids, make_brats2023_like
+    base = tmp_path_factory.mktemp("nbrun")
+    src = base / "src" / "ASNR-MICCAI-BraTS2023-GLI-Challenge-TrainingData"
+    make_brats2023_like(src, case_ids(24), seed=11)
+    archive = base / "serve" / "ASNR-MICCAI-BraTS2023-GLI-Challenge-TrainingData.zip"
+    archive.parent.mkdir()
+    _zip_dir(src, archive)
+    decoy = base / "serve" / "ASNR-MICCAI-BraTS2023-GLI-Challenge-ValidationData.zip"
+    decoy.write_bytes(b"not the training data")
+    return {"base": base, "archive": archive, "decoy": decoy}
+
+
+def make_fake_backend(staged, log):
+    import hashlib
+
+    class FakeSynapse:
+        def __init__(self, cache_dir=None, secrets=()):
+            self.secrets = list(secrets)
+
+        def login(self, token):
+            log.append("login")
+            if token != "good-token":
+                from braintumor.colab.synapse_data import SynapseAuthError
+                raise SynapseAuthError("bad token")
+            return "test-user"
+
+        def _files(self):
+            return [staged["archive"], staged["decoy"]]
+
+        def walk(self, root_id):
+            for i, f in enumerate(self._files()):
+                yield {"id": f"syn{900 + i}", "name": f.name, "type": "file", "folder": "BraTS 2023 / Data"}
+
+        def file_info(self, eid):
+            from braintumor.colab.synapse_data import RemoteFile
+            f = self._files()[int(eid[3:]) - 900]
+            return RemoteFile(eid, f.name, f.stat().st_size, hashlib.md5(f.read_bytes()).hexdigest())
+
+        def download(self, eid, dest_dir):
+            log.append("download")
+            f = self._files()[int(eid[3:]) - 900]
+            out = Path(dest_dir) / f.name
+            out.write_bytes(f.read_bytes())
+            return out
+    return FakeSynapse
+
+
+def make_colab_stub(mount_root: Path):
+    """``google.colab`` with Drive/Secrets behaviour. The real ``google`` namespace package (protobuf, used by TensorBoard) is kept; only ``colab`` is added."""
+    class SecretNotFoundError(Exception):
+        pass
+    colab = types.ModuleType("google.colab")
+    drive, userdata = types.SimpleNamespace(), types.SimpleNamespace()
+
+    def mount(path, **kw):
+        (Path(path) / "MyDrive").mkdir(parents=True, exist_ok=True)
+
+    def get(name):
+        import os
+        if name not in os.environ:
+            raise SecretNotFoundError(name)
+        return os.environ[name]
+    drive.mount, userdata.get = mount, get
+    colab.drive, colab.userdata = drive, userdata
+    return colab
+
+
+OVERRIDES = {"EPOCHS": "3", "PATCH_SIZE": "(32, 32, 32)", "VAL_INTERVAL": "1", "CHECKPOINT_EVERY": "2", "WARMUP_EPOCHS": "1", "ALLOW_CPU_FOR_TESTING": "True", "USE_AMP": "False",
+             "NUM_WORKERS": "0", "CACHE_MODE": '"persistent"', "UPDATE_REPO_ON_RERUN": "False", "SCAN_WORKERS": "2", "LEARNING_RATE": "1e-3", "SPLIT_FRACTIONS": "(0.70, 0.15, 0.15)"}
+
+
+def apply_overrides(src: str, extra: dict) -> str:
+    for k, v in {**OVERRIDES, **extra}.items():
+        src, n = re.subn(rf"^{k}(\s*)=\s*[^#\n]+", f"{k}\\1= {v}   ", src, count=1, flags=re.M)
+        assert n == 1, f"override target {k} not found in cell 1"
+    return src
+
+
+def run_notebook(cells, ns, upto: int, extra: dict, before: dict | None = None, start: int = 1):
+    for c in cells:
+        if not (start <= c["n"] <= upto):
+            continue
+        code = c["code"]
+        if c["n"] == 1:
+            code = apply_overrides(code, extra)
+        if c["n"] == 7:
+            code = re.sub(r"^REQUIRED = \[.*\]$", "REQUIRED = []", code, flags=re.M)             # no network installs in the test environment
+        if before and c["n"] in before:
+            before[c["n"]]()
+        exec(compile(code, f"<notebook cell {c['n']}>", "exec"), ns)
+
+
+@pytest.mark.slow
+def test_notebook_runs_end_to_end_survives_a_disconnect_and_resumes(staged, tmp_path, monkeypatch, capsys):
+    pytest.importorskip("IPython")
+    import os
+    from braintumor.colab import dataset_prep as DP
+    from braintumor.colab import synapse_data as SD
+    _, cells = load_cells()
+    import google                                                                   # real namespace package (protobuf); we only add google.colab
+    colab_stub = make_colab_stub(tmp_path)
+    monkeypatch.setitem(sys.modules, "google.colab", colab_stub)
+    monkeypatch.setattr(google, "colab", colab_stub, raising=False)
+    monkeypatch.setenv("SYNAPSE_AUTH_TOKEN", "good-token")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("BRAINTUMOR_REGISTRY", raising=False)
+    calls: list = []
+    monkeypatch.setattr(SD, "RealSynapseBackend", make_fake_backend(staged, calls))
+    monkeypatch.setattr(DP, "check_case_count", lambda n, expected=24: f"{n} complete cases (test archive)")
+    paths = {"DRIVE_MOUNT": f'"{tmp_path / "drive"}"', "LOCAL_CACHE_DIR": f'"{tmp_path / "cache"}"', "REPO_DIR": f'"{ROOT}"'}
+
+    # ---------------- session 1: setup, download, preflight, training that gets cut off after epoch 1 (time budget stands in for the disconnect)
+    ns1 = {"__name__": "__main__"}
+    run_notebook(cells, ns1, 23, {**paths, "MAX_HOURS_PER_SESSION": "1e-9"})
+    assert calls == ["login", "download"], calls                                              # logged in once, downloaded once
+    assert ns1["SYNAPSE_USER"] == "test-user" and ns1["REMOTE"].name.endswith("TrainingData.zip")   # the validation archive was not chosen
+    assert ns1["SUMMARY"]["label_mapping_verified"] and ns1["SUMMARY"]["observed_label_values"] == [0, 1, 2, 3]
+    assert os.environ["BRAINTUMOR_REGISTRY"].endswith("datasets_runtime.yaml")
+    assert {k: len(v) for k, v in ns1["S"].items()} == {"train": 18, "val": 3, "test": 3}, {k: len(v) for k, v in ns1["S"].items()}
+    assert ns1["PREFLIGHT"]["passed"] and ns1["RESULT"]["state"] == "paused_time_budget" and ns1["RESULT"]["last_completed_epoch"] == 1
+    paths_obj = ns1["PATHS"]
+    assert paths_obj.latest_checkpoint.exists() and not (paths_obj.checkpoints / "checkpoint_epoch_002.pth").exists()
+    split_sha = ns1["SPLIT"]["file_sha256"]
+    out1 = capsys.readouterr().out
+    leaks = [l for l in out1.splitlines() if "good-token" in l]
+    assert not leaks, f"the token value appeared in notebook output: {leaks[:3]}"
+    assert "saved & verified:" in out1 and "latest_checkpoint.pth (epoch 1," in out1
+
+    # ---------------- session 2: brand-new namespace (= reconnected runtime), whole notebook again, now without the time budget
+    calls.clear()
+    monkeypatch.setattr(SD, "RealSynapseBackend", make_fake_backend(staged, calls))
+    ns2 = {"__name__": "__main__"}
+    run_notebook(cells, ns2, 30, {**paths, "MAX_HOURS_PER_SESSION": "0.0"})
+    out2 = capsys.readouterr().out
+    assert calls == [] and ns2["BACKEND"] is None and ns2["DATASET_READY"], "the second session must not log in or download again"
+    assert "Synapse login skipped" in out2 and "re-using the saved split" in out2 and "preflight:" in out2 and "not repeated" in out2
+    assert ns2["SPLIT"]["file_sha256"] == split_sha and not ns2["SPLIT_CREATED"]
+    assert ns2["TRAINER"].resumed_from == 1 and ns2["RESULT"]["state"] == "completed" and ns2["RESULT"]["last_completed_epoch"] == 3
+    assert "RESUMED from latest_checkpoint.pth: last completed epoch 1" in out2
+    import pandas as pd
+    h = pd.read_csv(paths_obj.history_csv)
+    assert h.epoch.tolist() == [1, 2, 3]                                                      # continuous history, epoch 1 not repeated
+    assert list((paths_obj.logs / "history_backups").glob("*.csv"))
+    # final checks of cell 30 + results
+    assert all(ns2["fin"]), "cell 30 reported a failed check"
+    assert "ALL CHECKS PASSED" in out2 and "good-token" not in out2
+    assert ns2["TEST_RES"]["n_patients"] == 3 and ns2["VAL_RES"]["n_patients"] == 3
+    assert list(paths_obj.reports.glob("*_report_*.md")) and list(paths_obj.reports.glob("*_summary_*.json"))
+    assert len(list((paths_obj.predictions / "test").glob("*_pred.nii.gz"))) == 3
+    assert len(json.loads((paths_obj.evaluation / "test_usage_log.json").read_text())["entries"]) == 1
+    # the best model on disk is in the repo's inference format and records the split it was selected on
+    from braintumor.model import read_card
+    assert read_card(paths_obj.best_checkpoint)["manifest_sha256"] == split_sha
+
+    # ---------------- a third run of the evaluation cell with the SAME checkpoint is allowed; guard against a different one is covered in test_colab_support
+    ns2["ALLOW_REPEAT_TEST_EVAL"] = False
+    run_notebook(cells, ns2, 27, {**paths}, start=27)
+    assert len(json.loads((paths_obj.evaluation / "test_usage_log.json").read_text())["entries"]) == 2

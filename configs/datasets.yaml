@@ -33,6 +33,22 @@ brats2021:
   source: "Synapse syn25829067 (registration + data request required) - https://www.med.upenn.edu/cbica/brats2021/"
   license: "BraTS data usage conditions via Synapse; access is granted per user"
 
+brats2023_gli:
+  description: RSNA-ASNR-MICCAI BraTS 2023 adult glioma (GLI) training data (1251 four-modality cases per the challenge publications; the actual count is verified by the Colab notebook). New file names (t1n/t1c/t2w/t2f) and ET = 3, NOT 4
+  case_glob: "BraTS-GLI-*"               # one sub-folder per exam, e.g. BraTS-GLI-00000-000/BraTS-GLI-00000-000-t1n.nii.gz
+  files:
+    t1:    ["*-t1n.nii*"]                # native T1
+    t1ce:  ["*-t1c.nii*"]                # post-contrast T1
+    t2:    ["*-t2w.nii*"]
+    flair: ["*-t2f.nii*"]                # T2-FLAIR
+    seg:   ["*-seg.nii*"]
+  labels: {NCR: 1, ED: 2, ET: 3}         # BraTS 2023 convention (ET relabelled 4 -> 3); the Colab notebook checks it against EVERY segmentation file
+  role: pool
+  verified: false                        # stays false in the repo: the notebook writes a run-time copy of this registry with verified: true only after its label/geometry scan passes on the real files
+  source: "Synapse project syn51156910 (BraTS 2023 Challenge; data-access request + terms acceptance required) - https://www.synapse.org/brats2023"
+  license: "BraTS data usage conditions via Synapse; access is granted per user"
+  notes: "Training use only after notebooks/colab_seg_resnet_brats2023.ipynb (cells 12-14) has scanned the files. Patient grouping: the id prefix BraTS-GLI-NNNNN identifies the patient (suffix = exam)."
+
 ucsf_pdgm:
   description: UCSF Preoperative Diffuse Glioma MRI (TCIA), 495 patients, 3T, skull-stripped, 1 mm isotropic registered to T2/FLAIR; auto + manually corrected labels
   case_glob: "UCSF-PDGM-*"
