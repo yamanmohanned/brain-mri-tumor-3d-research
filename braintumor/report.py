@@ -123,11 +123,40 @@ def build_report(res: AnalysisResult) -> dict:
 
 # ----------------------------------------------------------------------------- HTML
 
-_CSS = """body{font-family:Segoe UI,Arial,sans-serif;max-width:980px;margin:24px auto;padding:0 16px;color:#1b2733;line-height:1.45}
-h1{font-size:22px;margin-bottom:2px}h2{font-size:16px;border-bottom:2px solid #1f5f8b;padding-bottom:3px;margin-top:26px;color:#1f5f8b}
-.warn{background:#fff3cd;border-left:4px solid #e0a800;padding:8px 12px;margin:6px 0}.disc{background:#fdecea;border-left:4px solid #c62828;padding:8px 12px;font-weight:600}
-table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #cfd8dc;padding:4px 8px;text-align:left;vertical-align:top}th{background:#eef3f7}
-code{background:#eef3f7;padding:1px 4px;border-radius:3px}small{color:#5b6b78}"""
+_CSS = """
+:root{--bg:#f2f5f9;--surface:#fff;--alt:#f0f4f8;--line:#e1e7ee;--text:#17212b;--muted:#5b6a79;--primary:#0e8a90;--link:#0b6f74;
+--danger:#c62f2f;--danger-bg:#fdeded;--warn:#9a5b00;--warn-bg:#fff4d9;--good:#18794e;--good-bg:#e1f5ea;--wt:#33cc4d;--tc:#f24040;--et:#e6c000}
+@media (prefers-color-scheme:dark){:root{--bg:#0d151d;--surface:#152230;--alt:#1a2a3a;--line:#263748;--text:#e7eef5;--muted:#9db0c1;--primary:#2eb8bd;--link:#52cdd1;
+--danger:#ff8078;--danger-bg:#3a1f22;--warn:#e8b84a;--warn-bg:#3a2f14;--good:#5bd48a;--good-bg:#123223;--et:#ffd91a}}
+*{box-sizing:border-box}
+body{font-family:'Segoe UI Variable Text','Segoe UI',system-ui,Arial,sans-serif;background:var(--bg);color:var(--text);margin:0;padding:32px 16px;line-height:1.5}
+.page{max-width:1000px;margin:0 auto}
+header.top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:26px;margin:0 0 2px;letter-spacing:-.2px}
+.meta{color:var(--muted);font-size:13px}
+.badge{display:inline-block;border-radius:999px;padding:3px 12px;font-size:12px;font-weight:700;border:1px solid var(--line);background:var(--alt);color:var(--muted)}
+.badge.bad{background:var(--danger-bg);color:var(--danger);border-color:var(--danger)}.badge.mid{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+.badge.good{background:var(--good-bg);color:var(--good);border-color:var(--good)}
+.disc{background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger);border-radius:10px;padding:10px 14px;font-weight:600;margin:12px 0 18px}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:0 0 18px}
+.kpi{background:var(--surface);border:1px solid var(--line);border-left:5px solid var(--line);border-radius:12px;padding:12px 14px}
+.kpi.wt{border-left-color:var(--wt)}.kpi.tc{border-left-color:var(--tc)}.kpi.et{border-left-color:var(--et)}.kpi.d{border-left-color:var(--text)}
+.kpi span{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.kpi b{font-size:26px}.kpi small{color:var(--muted);margin-left:4px}
+section.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px 18px 16px;margin:0 0 14px}
+h2{font-size:15px;color:var(--link);border-bottom:1px solid var(--line);padding-bottom:6px;margin:14px 0 10px}
+h3{font-size:14px;margin:14px 0 6px}
+.warn{background:var(--warn-bg);color:var(--warn);border-left:4px solid var(--warn);border-radius:6px;padding:8px 12px;margin:6px 0}
+table{border-collapse:collapse;width:100%;font-size:13px;margin:4px 0}
+th,td{border-bottom:1px solid var(--line);padding:6px 10px;text-align:left;vertical-align:top}
+th{background:var(--alt);color:var(--muted);font-size:11px;letter-spacing:.06em;text-transform:uppercase}
+code{background:var(--alt);padding:1px 5px;border-radius:4px}small{color:var(--muted)}
+details summary{cursor:pointer;color:var(--link);font-weight:600;margin:6px 0}
+footer{color:var(--muted);font-size:12px;text-align:center;margin-top:22px}
+@media (max-width:720px){.kpis{grid-template-columns:repeat(2,1fr)}}
+@media print{body{background:#fff;color:#000;padding:0}:root{--surface:#fff;--alt:#f3f3f3;--line:#ccc;--text:#000;--muted:#444}
+section.card,.kpi{break-inside:avoid;box-shadow:none}.badge,.disc,.warn,.kpi{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+"""
 
 
 def _tbl(rows, head=None):
@@ -136,7 +165,19 @@ def _tbl(rows, head=None):
     return f"<table>{('<tr>' + h + '</tr>') if head else ''}{body}</table>"
 
 
+def _evidence_class(level) -> str:
+    s = str(level or "")
+    if s.startswith("Not validated"):
+        return "bad"
+    if s.startswith("Experimental"):
+        return "mid"
+    if s.startswith(("Validated", "Independently")):
+        return "good"
+    return ""
+
+
 def render_html(rep: dict, compact: bool = False) -> str:
+    """Standalone HTML report. ``compact=True`` returns an unstyled body for the in-app viewer (which applies the active theme itself)."""
     esc = html.escape
     m = rep["5_measurements"]["values"]
     rows = []
@@ -150,41 +191,59 @@ def render_html(rep: dict, compact: bool = False) -> str:
     val_rows = []
     for r, s in (v.get("summary") or {}).items():
         val_rows.append([r, s.get("dice"), s.get("hd95_median_mm")])
-    parts = [f"<h1>{esc(rep['title'])}</h1><small>Case {esc(str(rep['case_id']))} - generated {rep['generated_utc']} - {esc(rep['provenance']['result_type'])}</small>",
-             f"<p class='disc'>{esc(rep['disclaimer'])}</p>"]
+    sections: list[tuple[str, str]] = []     # (heading, html body)
     inp = rep["1_input"]
-    parts += ["<h2>1-2. Input and modalities</h2>", _tbl([["Grid", inp["shape"]], ["Voxel size (mm)", inp["spacing_mm"]], ["Orientation", inp["orientation"]],
-                                                         ["Working grid", f"{inp['working_grid']['shape']} RAS 1 mm (resampled: {inp['working_grid']['resampled']})"],
-                                                         ["Modalities", ", ".join(rep["2_modalities"]["detected"])]])]
+    sections.append(("1-2. Input and modalities", _tbl([["Grid", inp["shape"]], ["Voxel size (mm)", inp["spacing_mm"]], ["Orientation", inp["orientation"]],
+                                                       ["Working grid", f"{inp['working_grid']['shape']} RAS 1 mm (resampled: {inp['working_grid']['resampled']})"],
+                                                       ["Modalities", ", ".join(rep["2_modalities"]["detected"])]])))
     mod = rep["3_model"]
-    parts += ["<h2>3. Model / source</h2>", _tbl([[k, v_] for k, v_ in mod.items() if v_ not in (None, {})])]
+    sections.append(("3. Model / source", _tbl([[k, v_] for k, v_ in mod.items() if v_ not in (None, {})])))
     seg = rep["4_segmentation"]
-    parts += [f"<h2>4. Segmentation ({esc(seg['label'])})</h2>",
-              _tbl([[r, d["name"], "yes" if d["present"] else "no", d["n_voxels"]] for r, d in seg["regions"].items()], ["Region", "Definition", "Present", "Voxels"])]
-    parts += ["<h2>5. Physical measurements</h2>", _tbl(rows, ["Measure", "Whole tumour", "Tumour core", "Enhancing"]),
-              f"<p><small>{esc(rep['5_measurements']['precision_note'])}</small></p>",
-              ("<h3>How each value is computed</h3>" + _tbl([[k, v_] for k, v_ in rep["5_measurements"]["methods"].items()])) if compact else
-              "<details><summary>How each value is computed</summary>" + _tbl([[k, v_] for k, v_ in rep["5_measurements"]["methods"].items()]) + "</details>"]
+    sections.append((f"4. Segmentation ({esc(seg['label'])})",
+                     _tbl([[r, d["name"], "yes" if d["present"] else "no", d["n_voxels"]] for r, d in seg["regions"].items()], ["Region", "Definition", "Present", "Voxels"])))
+    methods = _tbl([[k, v_] for k, v_ in rep["5_measurements"]["methods"].items()])
+    sections.append(("5. Physical measurements", _tbl(rows, ["Measure", "Whole tumour", "Tumour core", "Enhancing"]) + f"<p><small>{esc(rep['5_measurements']['precision_note'])}</small></p>"
+                     + (("<h3>How each value is computed</h3>" + methods) if compact else f"<details><summary>How each value is computed</summary>{methods}</details>")))
     rec = rep["6_reconstruction"]
-    parts += ["<h2>6. 3D reconstruction</h2>", f"<p>{esc(rec['method'])}</p>",
-              _tbl([[r, d.get("n_vertices"), d.get("n_faces"), d.get("watertight", "-")] for r, d in rec["meshes"].items()], ["Region", "Vertices", "Faces", "Watertight"])]
-    parts += ["<h2>7. Model validation evidence</h2>", f"<p><b>Evidence level:</b> {esc(str(v.get('evidence_level')))}</p>"]
-    for c in v.get("caveats", []):
-        parts.append(f"<div class='warn'>{esc(c)}</div>")
+    sections.append(("6. 3D reconstruction", f"<p>{esc(rec['method'])}</p>"
+                     + _tbl([[r, d.get("n_vertices"), d.get("n_faces"), d.get("watertight", "-")] for r, d in rec["meshes"].items()], ["Region", "Vertices", "Faces", "Watertight"])))
+    vb = f"<p><b>Evidence level:</b> {esc(str(v.get('evidence_level')))}</p>" + "".join(f"<div class='warn'>{esc(c)}</div>" for c in v.get("caveats", []))
     if val_rows:
-        parts.append(_tbl(val_rows, ["Region", "Mean Dice (held-out)", "Median HD95 mm"]))
+        vb += _tbl(val_rows, ["Region", "Mean Dice (held-out)", "Median HD95 mm"])
     if v.get("scope"):
-        parts.append(f"<p><small>{esc(v['scope'])}</small></p>")
+        vb += f"<p><small>{esc(v['scope'])}</small></p>"
+    sections.append(("7. Model validation evidence", vb))
     q = rep["8_quality_and_uncertainty"]
-    parts.append("<h2>8. Quality warnings and uncertainty</h2>")
-    parts += [f"<div class='warn'>{esc(w)}</div>" for w in q["warnings"]] or ["<p>No warnings.</p>"]
+    qb = "".join(f"<div class='warn'>{esc(w)}</div>" for w in q["warnings"]) or "<p>No warnings.</p>"
     if q.get("prediction_uncertainty"):
-        parts.append(_tbl([[r, d["volume_range_cm3"], d["uncertain_band_pct"], d["mean_prob_in_mask"]] for r, d in q["prediction_uncertainty"].items()],
-                          ["Region", "Volume range (cm3) at p>=0.8 / p>=0.2", "% uncertain band", "Mean probability in mask"]))
-        parts.append(f"<p><small>{esc(q['uncertainty_note'])}</small></p>")
-    parts += ["<h2>9. Technical limitations</h2><ul>" + "".join(f"<li>{esc(x)}</li>" for x in rep["9_limitations"]) + "</ul>",
-              f"<h2>10. Research interpretation</h2><p>{esc(rep['10_interpretation'])}</p>"]
-    return f"<!doctype html><html><head><meta charset='utf-8'><title>{esc(rep['title'])}</title><style>{_CSS}</style></head><body>{''.join(parts)}</body></html>"
+        qb += _tbl([[r, d["volume_range_cm3"], d["uncertain_band_pct"], d["mean_prob_in_mask"]] for r, d in q["prediction_uncertainty"].items()],
+                   ["Region", "Volume range (cm3) at p>=0.8 / p>=0.2", "% uncertain band", "Mean probability in mask"])
+        qb += f"<p><small>{esc(q['uncertainty_note'])}</small></p>"
+    sections.append(("8. Quality warnings and uncertainty", qb))
+    sections.append(("9. Technical limitations", "<ul>" + "".join(f"<li>{esc(x)}</li>" for x in rep["9_limitations"]) + "</ul>"))
+    sections.append(("10. Research interpretation", f"<p>{esc(rep['10_interpretation'])}</p>"))
+
+    title = f"<h1>{esc(rep['title'])}</h1><small>Case {esc(str(rep['case_id']))} - generated {rep['generated_utc']} - {esc(rep['provenance']['result_type'])}</small>"
+    disclaimer = f"<p class='disc'>{esc(rep['disclaimer'])}</p>"
+    if compact:                                  # in-app viewer: plain headings, theme applied by the viewer's default style sheet
+        body = title + disclaimer + "".join(f"<h2>{h}</h2>{b}" for h, b in sections)
+        return f"<!doctype html><html><head><meta charset='utf-8'></head><body>{body}</body></html>"
+
+    def kpi(cls, label, region):
+        d = m[region]
+        val = d.get("volume_cm3", "-") if d.get("present") else "absent"
+        return f"<div class='kpi {cls}'><span>{label}</span><b>{esc(str(val))}</b>{'<small>cm&sup3;</small>' if d.get('present') else ''}</div>"
+
+    wt = m["WT"]
+    dia = (f"<div class='kpi d'><span>Max 3D diameter (WT)</span><b>{esc(str(wt.get('max_diameter_mm', '-')))}</b><small>mm</small></div>" if wt.get("present")
+           else "<div class='kpi d'><span>Max 3D diameter (WT)</span><b>-</b></div>")
+    lvl = v.get("evidence_level")
+    head = (f"<header class='top'><div>{title}</div><span class='badge {_evidence_class(lvl)}'>Model evidence: {esc(str(lvl))}</span></header>"
+            + disclaimer + f"<div class='kpis'>{kpi('wt', 'Whole tumour', 'WT')}{kpi('tc', 'Tumour core', 'TC')}{kpi('et', 'Enhancing', 'ET')}{dia}</div>")
+    cards = "".join(f"<section class='card'><h2>{h}</h2>{b}</section>" for h, b in sections)
+    foot = f"<footer>braintumor {__version__} - research software, not a medical device. Print this page to save it as a PDF.</footer>"
+    return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            f"<title>{esc(rep['title'])}</title><style>{_CSS}</style></head><body><div class='page'>{head}{cards}{foot}</div></body></html>")
 
 
 def measurements_rows(res: AnalysisResult) -> list[dict]:

@@ -94,9 +94,8 @@ def test_slice_plane_texture_aligns_with_world(kind):
 @pytest.fixture
 def app_env(qtbot, tmp_path, monkeypatch):
     from braintumor.gui import app as A
-    from braintumor.gui.style import QSS
     qtbot.addWidget  # (pytest-qt fixture presence check)
-    A.QApplication.instance().setStyleSheet(QSS)
+    A.apply_theme("light")                                          # deterministic palette regardless of earlier tests / the saved user preference
     msgs = []
     monkeypatch.setattr(A, "err_box", lambda parent, title, msg, details=None: msgs.append((title, msg)))
     monkeypatch.setattr(A.os, "startfile", lambda p: msgs.append(("startfile", str(p))), raising=False)
@@ -213,7 +212,14 @@ def test_full_workflow_model_run_3d_results_export(app_env, qtbot):
     hist = json.loads((app_env["tmp"] / "history.json").read_text())
     assert hist[-1]["case"] == "PH_001" and hist[-1]["evidence"] == "Not validated"
     # the first-use checklist followed the whole workflow
-    assert "All steps done" in win.pg["dashboard"].c_guide.body.text()
+    dash = win.pg["dashboard"]
+    assert dash.next_step() is None and all(done for _, done in dash.guide_steps())
+    # the visual results dashboard shows the same numbers as the measurement table
+    rp = win.pg["results"]
+    assert float(rp.k["WT"].value.text()) == pytest.approx(res.measurements["WT"]["volume_cm3"], abs=0.06)
+    assert rp.bars.values["WT"] == pytest.approx(res.measurements["WT"]["volume_cm3"], abs=0.06) and rp.comp.parts
+    assert "model prediction" in rp.chip_type.text().lower() and "Not validated" in rp.chip_evid.text()
+    assert ex.notice.isVisibleTo(ex) and "Exported" in ex.notice.text()
 
 
 def test_annotation_mode_labels_result_as_annotation(app_env, qtbot):
@@ -275,11 +281,10 @@ def test_dashboard_shows_checkpoint_and_its_evidence_level(qtbot, tmp_path, monk
 def test_in_app_guidance_tooltips_guide_page_and_checklist(app_env):
     win, s = app_env["win"], app_env["state"]
     dash = win.pg["dashboard"]
-    t0 = dash.c_guide.body.text()
-    assert "Next:" in t0 and "&#10003;" not in t0                                   # nothing done yet; first step suggested
+    assert not any(done for _, done in dash.guide_steps()) and "Load a model" in dash.next_step()      # nothing done yet; first step suggested
     up = _load_via_upload(app_env)
-    t1 = dash.c_guide.body.text()
-    assert "&#10003;" in t1 and "Load a model" in t1.split("Next:")[1]              # scan validated, but no model -> the next useful step is loading one
+    steps = dash.guide_steps()
+    assert steps[1][1] and "Load a model" in dash.next_step()                       # scan validated, but no model -> the next useful step is loading one
     # every important control explains itself
     an, ex = win.pg["analysis"], win.pg["export"]
     for w in (up.btn_load, up.btn_next, up.seg_edit.parent().findChildren(type(up.btn_load))[0], an.mod, an.op, an.tta, an.minc, an.btn_model, an.btn_annot,
@@ -316,5 +321,141 @@ def test_dashboard_reports_training_datasets_and_split_of_the_loaded_model(qtbot
     qtbot.addWidget(win)
     qtbot.waitUntil(lambda: state.model is not None, timeout=20_000)
     t = win.pg["dashboard"].c_model.body.text()
-    assert "Trained on: brats2020" in t and "legacy_notebook" in t and "segresnet" in t
+    assert "Trained on" in t and "brats2020" in t and "legacy_notebook" in t and "segresnet" in t
     win.close()
+
+
+# ----------------------------------------------------------------------------- upload page: auto-fill, drag and drop, case ids
+
+def test_case_id_handles_brats_2020_and_2023_names():
+    from braintumor.gui.app import case_id_from
+    assert case_id_from("D:/x/BraTS20_Training_001_t1.nii.gz") == "BraTS20_Training_001"
+    assert case_id_from("D:/x/BraTS-GLI-00000-000-t1n.nii.gz") == "BraTS-GLI-00000-000"
+    assert case_id_from("PH_001_t1.nii.gz") == "PH_001" and case_id_from("scan.nii") == "scan" and case_id_from("t1.nii.gz") == "t1"
+
+
+def test_autofill_clears_the_previous_cases_label_map(app_env):
+    """Regression: a label map left over from case A (different grid) made case B fail with 'Segmentation grid ... does not match'."""
+    up = app_env["win"].pg["upload"]
+    tmp = app_env["tmp"]
+    a = save_phantom(make_phantom(shape=(72, 80, 64)), tmp / "A", "CASE_A")                      # has a label map
+    b = save_phantom(make_phantom(shape=(60, 66, 50), wt_radii=(9, 8, 7)), tmp / "B", "CASE_B", with_seg=False)
+    up.autofill_from(str(tmp / "A"))
+    assert up.seg_edit.text().endswith("CASE_A_seg.nii.gz") and up.edits["t1"].text().endswith("CASE_A_t1.nii.gz")
+    found, missing = up.autofill_from(str(tmp / "B"))
+    assert set(found) == set(MODALITIES) and missing == []
+    assert up.seg_edit.text() == ""                                                              # the stale label map is gone
+    assert all("CASE_B" in e.text() for e in up.edits.values())
+    up.validate()
+    assert app_env["state"].volume is not None and app_env["state"].volume.shape == (60, 66, 50) and app_env["state"].labels is None
+    assert not [m for m in app_env["msgs"] if m[0] == "Input rejected"] and up.btn_next.isEnabled()
+
+
+def test_autofill_reports_missing_modalities(app_env):
+    up = app_env["win"].pg["upload"]
+    f = save_phantom(make_phantom(), app_env["tmp"] / "partial", "P_1", with_seg=False)
+    f["flair"].unlink()
+    found, missing = up.autofill_from(str(app_env["tmp"] / "partial"))
+    assert missing == ["FLAIR"] and "FLAIR" in up.notice.text() and up.notice.property("tone") == "warning"
+
+
+def test_dropping_files_and_folders_on_the_upload_page(app_env):
+    up = app_env["win"].pg["upload"]
+    files = app_env["files"]
+    up.assign_paths([str(files[k]) for k in ("flair", "t2", "t1ce", "t1", "seg")])             # loose files in any order are sorted by their name token
+    assert [up.edits[m].text() for m in MODALITIES] == [str(files[m]) for m in MODALITIES] and up.seg_edit.text() == str(files["seg"])
+    assert all(up.cards[m].property("state") == "ready" for m in MODALITIES)
+    for m in MODALITIES:
+        up.edits[m].setText("")
+    up.seg_edit.setText("")
+    up.assign_paths([str(files["t1"].parent)])                                                   # a whole case folder
+    assert all(up.edits[m].text() for m in MODALITIES) and up.seg_edit.text() == str(files["seg"])
+    odd = app_env["tmp"] / "mystery" / "scan_x.nii.gz"                                           # nothing recognisable -> explained, not silent
+    odd.parent.mkdir()
+    odd.write_bytes(files["t1"].read_bytes())
+    up.assign_paths([str(odd)])
+    assert up.notice.isVisibleTo(up) and "scan_x.nii.gz" in up.notice.text() and up.notice.property("tone") == "warning"
+
+
+# ----------------------------------------------------------------------------- theme, viewer tools, chrome
+
+def test_theme_toggle_switches_palette_and_survives_every_page(app_env, qtbot, monkeypatch):
+    from braintumor.gui.style import THEME, pal
+    saved = {}
+
+    class FakeSettings:                                                                           # never touch the user's real saved preference from a test
+        def __init__(self, *a):
+            pass
+
+        def value(self, key, default=None, type=None):
+            return saved.get(key, default)
+
+        def setValue(self, key, v):
+            saved[key] = v
+    monkeypatch.setattr(app_env["A"], "QSettings", FakeSettings)
+    win = app_env["win"]
+    assert THEME.name == "light" and pal().name == "light"
+    win.toggle_theme()
+    assert saved["theme"] == "dark"
+    assert THEME.name == "dark" and pal().name == "dark" and pal().viewer == "#05080c" and "#0d151d" in app_env["A"].QApplication.instance().styleSheet()
+    for key in ("dashboard", "upload", "analysis", "3d", "results", "export", "guide"):         # every page renders in the dark theme without error
+        win.pg[key].grab()
+    win.toggle_theme()
+    assert THEME.name == "light" and saved["theme"] == "light" and "#f2f5f9" in app_env["A"].QApplication.instance().styleSheet()
+
+
+def test_slice_view_zoom_pan_window_level_and_layouts(app_env, qtbot):
+    from braintumor.gui.widgets import OrthoViewer
+    ov = OrthoViewer()
+    qtbot.addWidget(ov)
+    ov.resize(900, 360)
+    ov.show()
+    rng = np.random.default_rng(1)
+    vol = rng.uniform(1, 100, (30, 34, 26)).astype(np.float32)
+    ov.set_data(vol, None)
+    qtbot.wait(50)
+    base = ov.win
+    v = ov.views["axial"]
+    assert v.zoom == 1.0 and v._geometry() is not None
+    from PyQt6.QtCore import QPointF
+    v.set_zoom(4.0, QPointF(v.width() / 2, v.height() / 2))                                       # zoom about the pointer, capped and reversible
+    assert v.zoom == 4.0
+    v.set_zoom(100.0)
+    assert v.zoom <= 16.0
+    ov.reset_views()
+    assert v.zoom == 1.0 and (v.pan.x(), v.pan.y()) == (0.0, 0.0)
+    v.window_drag.emit(40.0, 0.0)                                                                 # wider window
+    assert ov.win[1] - ov.win[0] > base[1] - base[0]
+    level_before = (ov.win[0] + ov.win[1]) / 2
+    v.window_drag.emit(0.0, -30.0)                                                                # drag up = brighter picture = lower level
+    assert (ov.win[0] + ov.win[1]) / 2 < level_before
+    ov.reset_window()
+    assert ov.win == base
+    seen = []
+    ov.layout_changed.connect(seen.append)
+    v.double_clicked.emit()                                                                       # double-click maximises that view, again restores
+    assert ov.layout_mode == "focus" and ov.focus_plane == "axial"
+    v.double_clicked.emit()
+    assert ov.layout_mode == "grid" and seen == ["focus", "grid"]
+    ov.set_tool("pan")
+    assert all(x.tool == "pan" for x in ov.views.values())
+    ov.set_smooth(True)
+    ov.set_scale_bar(False)
+    assert v.smooth and not v.show_scale
+    for x in ov.views.values():
+        x.grab()
+
+
+def test_chrome_shows_case_model_evidence_and_locks_unavailable_pages(app_env):
+    win = app_env["win"]
+    assert win.chip_case.text() == "No scan" and win.chip_model.text() == "No model"
+    assert "Load" in win.nav.item(2).toolTip() or "scan" in win.nav.item(2).toolTip().lower()      # a locked page says why
+    _load_via_upload(app_env)
+    assert win.chip_case.text() == "Case: PH_001"
+    assert win.nav.item(1).data(app_env["A"].NAV_STATE_ROLE) == "done" and win.nav.item(3).data(app_env["A"].NAV_STATE_ROLE) == "locked"
+    assert win.windowTitle().startswith("Brain MRI Tumour Analysis")
+    win.show_page("dashboard")
+    win._shortcut_page("results")                                                                 # Ctrl+4-style jump: a locked page stays locked ...
+    assert win.stack.currentIndex() == 0
+    win._shortcut_page("analysis")                                                                # ... an available one opens
+    assert win.stack.currentIndex() == 2 and win.crumb_now.text() == "Analysis"

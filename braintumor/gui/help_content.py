@@ -2,7 +2,7 @@
 
 TOOLTIPS = {
     "nifti_pick": "Select one 3D NIfTI file (.nii or .nii.gz) for this modality. All four must cover the same brain on the same voxel grid.",
-    "autofill": "Pick a folder whose file names end in _t1, _t1ce, _t2, _flair (BraTS style); matching files are filled in for you.",
+    "autofill": "Pick a folder whose file names end in _t1, _t1ce, _t2, _flair (BraTS 2020) or -t1n, -t1c, -t2w, -t2f (BraTS 2023); matching files are filled in for you, replacing the previous case.",
     "dicom_pick": "Pick a folder holding ONE MR DICOM series for this modality. Non-MR series, mixed series and series with missing slices are rejected.",
     "seg_pick": "Optional: a label map (labels 1, 2, 4 as in BraTS). It is measured and shown as an ANNOTATION - never as a model prediction.",
     "validate": "Loads the files, checks that the four modalities share one grid, reads the spatial metadata and runs quality checks. Nothing is analysed yet.",
