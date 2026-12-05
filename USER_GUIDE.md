@@ -84,3 +84,29 @@ Trained on BraTS-style adult glioma data only; behaviour on other tumour types, 
 **Environment choice** (provider limits change - verify in the provider's UI): *Colab free* gives a T4 (~15 GB) with ephemeral disk and optional Google Drive persistence; sessions end unpredictably - chosen as primary because the original weights and results already live on your Drive and the BraTS 2020 Kaggle mirror downloads straight into the VM. *Kaggle Notebooks* give a weekly GPU quota (P100 or 2xT4), the public BraTS dataset mounted as an input (no download), 9-12 h sessions but only notebook-output persistence; use `scripts/cloud_run.py` unchanged with `--data-root /kaggle/input/...` and `--runs-dir /kaggle/working/runs`, and upload weights as a private Kaggle dataset. A rented VM (paid) is only worth it for runs longer than a few free sessions and needs your explicit approval.
 **Run:** open `notebooks/cloud_gpu_pipeline.ipynb` in Colab, set a GPU runtime, add the Colab Secret `GITHUB_TOKEN` (fine-grained, read-only, this repo only), and run top to bottom. It audits the dataset, evaluates the original checkpoint, trains with automatic resume (`--max-hours`, atomic `last.pth` each epoch, versioned bests, `metrics.jsonl`, GPU-adaptive batch size + gradient accumulation), compares baseline vs new on the **validation** split, and runs a 3D inference test. Re-run the training cell after any disconnect.
 **Datasets and splits:** `configs/datasets.yaml` registers datasets with their *own* label mappings; unverified mappings are refused. Audit each dataset (`python -m braintumor audit --dataset NAME ...`), then `python -m braintumor split-combined --audit NAME=DIR ... --legacy splits/legacy_seed42.json` builds a patient-level manifest that keeps the legacy assignments (legacy test patients become `test_legacy`: **not** an untouched benchmark), groups duplicate patients across datasets, never trains on the `external` cohort, and reports zero overlap. `braintumor.compare` gives paired baseline-vs-candidate statistics; use the validation split to choose, evaluate the final test/external split once.
+
+## 19. Adding tumour types and classification (plan and data)
+**Status:** glioma segmentation exists; tumour-type classification does not exist yet. No model has been trained on meningioma or metastasis.
+
+| Data | Tumour types | Use | How to get it |
+|---|---|---|---|
+| BraTS 2023 GLI | glioma | train/val/test (split already saved, never re-made) | on your Drive |
+| BraTS 2023 MEN | meningioma | train/val/test | Synapse terms, then `notebooks/colab_get_tumor_data.ipynb` |
+| BraTS 2023 MET | metastasis | train/val/test | Synapse terms, then the same notebook |
+| MOTUM (CC BY 4.0, DOI 10.12751/g-node.tvzqc5) | glioma 29, metastasis 35 | external test only (`splits/external_motum.json`) | open download, same notebook |
+
+Image data are never committed to Git.
+
+**Do not restart from scratch and do not edit the finished glioma notebook** (it is the record of that experiment). Each stage gets its own notebook and Drive experiment folder:
+1. `colab_seg_resnet_brats2023.ipynb` - glioma baseline (done, frozen).
+2. `colab_get_tumor_data.ipynb` - download, label check, patient-level split (ready; CPU runtime).
+3. Segmentation fine-tuning (to be written): start from the glioma `best_seg_resnet.pth`, lower learning rate, balance the three types, report each type separately.
+4. Classifier (to be written): crops around predicted lesions; glioma / meningioma / metastasis / unsure.
+5. Final evaluation (to be written): locked test sets and MOTUM, once.
+
+**Leakage rules**
+* One patient is only ever in one split or fold (all exams together).
+* Glioma patients the starting checkpoint was trained on stay on the training side of every later fold; they are never used to validate or test.
+* Make the folds, grouped by patient and balanced by type, before training on the new data. A fold's validation patients must be unseen by the segmentation model that produces their masks.
+* The glioma test set has been evaluated once already; any further use is a repeat use and must be recorded.
+* Each type comes from its own collection, so a classifier can learn the collection instead of the tumour. Check by hiding the tumour: classification should then fall to chance. MOTUM contains no meningioma.

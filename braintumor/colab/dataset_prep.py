@@ -7,7 +7,7 @@ What is checked (and written to ``dataset_manifest.json``) before any training c
 * the label values of EVERY segmentation are a subset of the declared convention {0, NCR=1, ED=2, ET=3}; all three tumour labels occur;
 * the repo's ``verified`` gate is lifted only in a RUN-TIME copy of the registry, and only if those checks pass.
 
-The split is made at patient level (id prefix ``BraTS-GLI-NNNNN``), stratified by whole-tumour-volume tertile, saved once to Drive and re-used.
+The split is made at patient level (id prefix ``BraTS-<GLI|MEN|MET|...>-NNNNN``), stratified by whole-tumour-volume tertile, saved once to Drive and re-used.
 """
 from __future__ import annotations
 
@@ -33,12 +33,12 @@ from .paths import atomic_write_json, atomic_write_text, read_json, utc_now
 DATASET_NAME = "brats2023_gli"
 EXPECTED_CASES = 1251                         # per the BraTS 2023 glioma publications; the notebook reports the ACTUAL number
 MIN_FRACTION_OF_EXPECTED = 0.90               # fewer complete cases than this => the archive is probably incomplete: stop
-PATIENT_RX = re.compile(r"^(BraTS-GLI-\d+)")
+PATIENT_RX = re.compile(r"^(BraTS-(?:GLI|MEN|MET|PED|SSA)-\d+)")      # every BraTS 2023 sub-challenge uses <type>-<patient>-<exam>
 REPO_REGISTRY = Path(__file__).resolve().parents[2] / "configs" / "datasets.yaml"
 
 
 def patient_key(case_id: str) -> str:
-    """``BraTS-GLI-00005-001`` -> ``BraTS-GLI-00005``: all exams of one patient share the key and are never separated across splits."""
+    """``BraTS-GLI-00005-001`` -> ``BraTS-GLI-00005`` (same for MEN, MET, ...): all exams of one patient share the key and are never separated across splits."""
     m = PATIENT_RX.match(case_id)
     return m.group(1) if m else case_id
 
@@ -307,7 +307,7 @@ def make_patient_split(records: list[dict], *, seed: int = 42, fractions=(0.70, 
     verify_split(by_patient)                       # no PATIENT in two splits
     verify_split(splits)                           # no CASE in two splits
     by_id = {r["id"]: r for r in ok}
-    info = {"unit": "patient (id prefix BraTS-GLI-NNNNN)", "stratification": f"whole-tumour volume, {n_strata} bins over patient means", "fractions": list(fractions),
+    info = {"unit": "patient (id prefix BraTS-<type>-NNNNN)", "stratification": f"whole-tumour volume, {n_strata} bins over patient means", "fractions": list(fractions),
             "seed": seed, "n_patients": {k: len(v) for k, v in by_patient.items()}, "n_cases": {k: len(v) for k, v in splits.items()},
             "wt_cm3_median": {k: round(float(np.median([by_id[i]["gt_WT_cm3"] for i in v])), 1) for k, v in splits.items() if v},
             "n_without_ET": {k: sum(1 for i in v if by_id[i]["gt_ET_cm3"] == 0) for k, v in splits.items()},
@@ -316,7 +316,7 @@ def make_patient_split(records: list[dict], *, seed: int = 42, fractions=(0.70, 
 
 
 def load_or_create_split(path: str | Path, records: list[dict], *, seed: int = 42, fractions=(0.70, 0.15, 0.15), n_strata: int = 3,
-                         log: Callable[[str], None] = print) -> tuple[dict, bool]:
+                         dataset: str = "BraTS2023-GLI", log: Callable[[str], None] = print) -> tuple[dict, bool]:
     """Re-use the saved split if it exists (hash-checked), otherwise create and save it. Returns (manifest, created)."""
     p = Path(path)
     if p.is_file():
@@ -329,7 +329,7 @@ def load_or_create_split(path: str | Path, records: list[dict], *, seed: int = 4
         log(f"  re-using the saved split {p} (sha256 {man['file_sha256'][:12]})")
         return man, False
     splits, info = make_patient_split(records, seed=seed, fractions=fractions, n_strata=n_strata)
-    save_manifest(p, splits, method="patient_grouped_stratified_wt_volume", seed=seed, dataset="BraTS2023-GLI",
+    save_manifest(p, splits, method="patient_grouped_stratified_wt_volume", seed=seed, dataset=dataset,
                   notes="train/val/test; exams of one patient are never separated; test is evaluated once, after training", extra={"split_audit": info})
     man = load_manifest(p)
     log(f"  created and saved the split {p} (sha256 {man['file_sha256'][:12]})")

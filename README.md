@@ -25,7 +25,7 @@ evaluation of the original checkpoint -> resumable training (persistent Drive ru
 The same stages are available as `python scripts/cloud_run.py <stage>` (Kaggle or any GPU VM). Details and provider comparison: USER_GUIDE.md section 18.
 
 ## BraTS 2023 SegResNet training on Colab (Drive-backed, resumable)
-`notebooks/colab_seg_resnet_brats2023.ipynb` (30 documented cells) trains the existing SegResNet on BraTS 2023 with Synapse download, patient-level split, atomic verified checkpoints, automatic resume, TensorBoard, held-out test evaluation and reports, all persisted under `MyDrive/Brain_Tumor_Research/`. Supplementary code: `braintumor/colab/`. Audit, secrets setup, resume procedure, result locations and the pre-run checklist: [docs/COLAB_MIGRATION.md](docs/COLAB_MIGRATION.md).
+`notebooks/colab_seg_resnet_brats2023.ipynb` (30 documented cells) trains the existing SegResNet on BraTS 2023 with Synapse download, patient-level split, atomic verified checkpoints, automatic resume, TensorBoard, held-out test evaluation and reports, all persisted under `MyDrive/Brain_Tumor_Research/`. Supplementary code: `braintumor/colab/`. Audit, secrets setup, resume procedure, result locations and the pre-run checklist: [docs/COLAB_MIGRATION.md](docs/COLAB_MIGRATION.md). Meningioma, metastasis and external-test data: `notebooks/colab_get_tumor_data.ipynb` (plan: USER_GUIDE.md section 19).
 
 ## Commands
 `python -m braintumor` `audit` | `split` | `split-combined` | `analyze` | `train` | `evaluate` | `compare` | `gui`. Datasets and their label conventions are declared in `configs/datasets.yaml`
