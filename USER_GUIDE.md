@@ -91,11 +91,12 @@ Trained on BraTS-style adult glioma data only; behaviour on other tumour types, 
 | Data | Tumour types | Use | How to get it |
 |---|---|---|---|
 | BraTS 2023 GLI | glioma | train/val/test (split already saved, never re-made) | on your Drive |
-| BraTS 2023 MEN | meningioma | train/val/test | Synapse terms, then `notebooks/colab_get_tumor_data.ipynb` |
-| BraTS 2023 MET | metastasis | train/val/test | Synapse terms, then the same notebook |
+| BraTS meningioma (897) | meningioma | five folds + locked test | `MRI_Cases_1914.zip` on Drive, `notebooks/colab_clean_data.ipynb` |
+| UCSF-BMSR (314; T2 synthetic; 92 with enhancing mask only) | metastasis | five folds + locked test | same zip and notebook |
+| BraTS 2023 MET (optional, later) | metastasis | overlaps UCSF: remove shared cases first | Synapse terms, then `notebooks/colab_get_tumor_data.ipynb` |
 | MOTUM (CC BY 4.0, DOI 10.12751/g-node.tvzqc5) | glioma 29, metastasis 35 | external test only (`splits/external_motum.json`) | open download, same notebook |
 
-Image data are never committed to Git.
+Image data are never committed to Git. Not used: IXI healthy, Stanford, MOLAB (missing sequences or masks) and the 119 indeterminate studies (no masks or confirmed diagnosis). The classifier uses T1, T1ce and FLAIR only. UCSF and meningioma data carry research-only terms.
 
 **Do not restart from scratch and do not edit the finished glioma notebook** (it is the record of that experiment). Each stage gets its own notebook and Drive experiment folder:
 1. `colab_seg_resnet_brats2023.ipynb` - glioma baseline (done, frozen).
