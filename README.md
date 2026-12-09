@@ -18,6 +18,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pytest                  # tests (GUI tests need a desktop session)
 ```
 Place a trained `.pth` in `weights\` (git-ignored). Without a model the GUI can still measure and reconstruct a supplied BraTS-style label map ("annotation" mode).
+The GUI has a light and a dark theme (sun/moon button in the top bar), drag-and-drop upload and radiology-style viewer tools (zoom, pan, window/level, scale bar, 1+2 layout); details in USER_GUIDE.md.
 
 ## Cloud GPU workflow (all heavy work)
 Open `notebooks/cloud_gpu_pipeline.ipynb` in Colab (GPU runtime; Colab Secret `GITHUB_TOKEN`, read-only, this repo only). It runs: GPU check -> BraTS 2020 download into the VM -> dataset audit (+ legacy split check) ->

@@ -16,7 +16,7 @@ On Windows, `torch` must be imported before PyQt6 (otherwise `WinError 1114`). `
 ```powershell
 .\.venv\Scripts\python.exe -m braintumor gui
 ```
-On first launch a short walkthrough appears (re-open it from the **Guide** page). The Dashboard shows a first-use checklist that ticks off as you go.
+On first launch a short walkthrough appears (re-open it from the **Guide** page). The Dashboard shows a first-use checklist that ticks off as you go. The sidebar lists the workflow pages (a tick marks a finished step, a padlock a page that needs an earlier step first); the sun/moon button in the top bar switches between the light and the dark theme (your choice is remembered; the first launch follows the Windows setting). The smallest supported window is 1100 x 700.
 
 ## 4. Required model checkpoints
 Put a trained `.pth` into `weights\`. If exactly one is present it loads automatically; otherwise choose it on the Dashboard ("Load selected" / "Browse for checkpoint"). Supported: the SegResNet and 3D U-Net architectures of this project, including the original notebook's `segresnet_best.pth` / `unet_best.pth`. Checkpoints are not stored in Git (they are large and, if trained on restricted data, not freely redistributable); keep them in your cloud storage.
@@ -31,7 +31,7 @@ Next to each checkpoint, `<name>.card.json` holds its training record and evalua
 All four: **T1, T1ce (post-contrast), T2, FLAIR**, on the **same voxel grid** (co-registered), ideally **skull-stripped, about 1 mm isotropic** like the BraTS training data. The program does not register or guess; mismatches are rejected with an explanation. Scans prepared differently are flagged "out-of-distribution".
 
 ## 7. Uploading a scan
-**MRI Upload** -> choose the four files (or "Auto-fill from folder" for BraTS-style names `*_t1`, `*_t1ce`, `*_t2`, `*_flair`), or the *DICOM series* tab. Optionally add a label map (BraTS labels 1, 2, 4): it is measured and shown as an **annotation**, never as a prediction.
+**MRI Upload** -> choose the four files, or drag and drop them anywhere on the page (loose files are sorted by the modality in their name; a whole case folder fills everything at once), or use "Auto-fill from folder" for BraTS-style names (`*_t1`/`-t1n`, `*_t1ce`/`-t1c`, `*_t2`/`-t2w`, `*_flair`/`-t2f`), or the *DICOM series* tab (drop each series folder on its modality). Each modality card shows its status (Ready / Not found). Filling from a folder always replaces the previous case, including any label map. Optionally add a label map (BraTS labels 1, 2, 4): it is measured and shown as an **annotation**, never as a prediction.
 
 ## 8. Validating compatibility
 Press **Validate & load scan**. You get the matrix size, voxel size, orientation and quality notes. *Errors* block analysis (missing/empty/constant modality, mismatched grids, corrupted data). *Warnings* do not block but lower trust: oblique axes, non-1 mm voxels (resampled), no spatial header, not skull-stripped, unusual brain volume. Fix the input rather than ignoring warnings.
@@ -40,12 +40,12 @@ Press **Validate & load scan**. You get the matrix size, voxel size, orientation
 **Analysis** -> **Run model segmentation** (needs a loaded model) or **Measure supplied annotation**. A progress bar shows the sliding-window inference; **Cancel** stops it. Options: *Flip-TTA* (4x slower; measures prediction stability), *Ignore components smaller than* (optional clean-up, default 0 = nothing removed; removals are logged).
 
 ## 10. Interpreting the results
-Click or drag in a plane to move the crosshair; scroll to change slice. Colours: **green WT** (whole tumour), **red TC** (tumour core), **yellow ET** (enhancing). Left of the screen is the patient's right (radiological convention). *Always check the overlay against the images yourself.* The **Results** page separates: the model's prediction, the measurements, the model's validation evidence, quality warnings/uncertainty, limitations, and a plain interpretation that never states tumour type, grade or malignancy.
+Click or drag in a plane to move the crosshair; scroll to change slice. Toolbar above the views: *Crosshair*, *Pan* and *Window/level* tools (left-drag acts according to the tool; middle-drag always pans and right-drag always adjusts window/level), zoom in/out (Ctrl+wheel zooms about the pointer), reset zoom or window/level, a one-large-plus-two-small layout (double-click any view does the same, and it is chosen automatically in a narrow window), image smoothing when zoomed (off = exact voxels) and a scale bar. The small "W / L" label is the display window only - it changes how the picture looks, never the segmentation or the measurements. Colours: **green WT** (whole tumour), **red TC** (tumour core), **yellow ET** (enhancing). Left of the screen is the patient's right (radiological convention). *Always check the overlay against the images yourself.* The **Results** page separates: the model's prediction, the measurements, the model's validation evidence, quality warnings/uncertainty, limitations, and a plain interpretation that never states tumour type, grade or malignancy.
 
 **Confidence vs accuracy vs certainty:** probability/uncertainty values describe the network's output, not correctness; accuracy (Dice etc.) is a population statistic on a research test set, not a statement about your scan; clinical certainty comes only from clinicians using all information. No number in this program is a diagnosis.
 
 ## 11. Inspecting the 3D reconstruction
-**3D View**: rotate (left-drag), pan (middle-drag or Shift-drag), zoom (wheel). Per-surface visibility and transparency, a translucent brain for orientation, the maximum-diameter line, MRI slice planes at the crosshair, and optional display smoothing (volume restored; measurements always use the unsmoothed surface). Surfaces are marching-cubes meshes in scanner millimetres - they show the segmentation, not invented anatomy.
+**3D View**: rotate (left-drag), pan (middle-drag or Shift-drag), zoom (wheel), view buttons (Iso, A/P/L/R/S/I = look from the anterior, posterior, left, right, superior or inferior side) and a button that saves a PNG of the view. Per-surface visibility and transparency, a translucent brain for orientation, the maximum-diameter line, MRI slice planes at the crosshair, and optional display smoothing (volume restored; measurements always use the unsmoothed surface). Surfaces are marching-cubes meshes in scanner millimetres - they show the segmentation, not invented anatomy.
 
 ## 12. How tumour dimensions are calculated
 All in millimetres from the scan's affine (never raw voxel counts):
@@ -56,7 +56,7 @@ All in millimetres from the scan's affine (never raw voxel counts):
 Lengths are shown to 1 mm and volumes to 0.1 cm3 - finer values would overstate what the images support. The Guide page explains each measurement in the application.
 
 ## 13. Exporting
-**Export**: NIfTI mask (on the **original scan grid** with the original orientation/position; labels 1 core, 2 oedema-only, 4 enhancing), STL/OBJ/PLY meshes (scanner RAS+ mm; these formats carry no axis tag), report (JSON + HTML), measurements (CSV), images (3 planes + 3D screenshot). Existing files are never overwritten silently.
+**Export**: NIfTI mask (on the **original scan grid** with the original orientation/position; labels 1 core, 2 oedema-only, 4 enhancing), STL/OBJ/PLY meshes (scanner RAS+ mm; these formats carry no axis tag), report (JSON + a standalone HTML page that follows the viewer's light/dark setting and prints cleanly - use the browser's *Print > Save as PDF* for a PDF), measurements (CSV), images (3 planes + 3D screenshot). Existing files are never overwritten silently.
 
 ## 14. Understanding evaluation metrics
 Dice (overlap, 1 best), IoU (stricter overlap), precision (over-segmentation), recall (missed tumour), specificity (almost always ~1; not informative alone), F1 (= Dice for one mask), **HD95** (boundary error in mm, 95th percentile), ASSD (mean surface distance), surface Dice (surface within 1/2 mm), volume/diameter errors, patient-level bootstrap 95% CIs. Missed regions count as failures (Dice 0), not dropped. Evidence levels: *Not validated* / *Experimental-preliminary* / *Validated on an internal held-out dataset* / *Independently evaluated on external data* - research evidence, **not** clinical approval.
