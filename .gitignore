@@ -43,3 +43,6 @@ monai_cache/
 Thumbs.db
 
 # Split manifests, configs and the test-use registry ARE tracked: do not add splits/ or configs/ here.
+
+# built by scripts/make_code_zip.py
+dist/

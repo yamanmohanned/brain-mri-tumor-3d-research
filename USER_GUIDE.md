@@ -3,7 +3,7 @@
 > **Research software, not a medical device.** Outputs are model predictions (or annotations you supply), not confirmed anatomy. They must not be used for diagnosis, grading or treatment decisions and do not replace assessment by a qualified radiologist. Scientific status and measured results: [REPORT.md](REPORT.md).
 
 ## 1. System requirements
-Windows 10/11 (tested), Python 3.12, 8 GB RAM minimum (16 GB recommended), a GPU with OpenGL 3.2 for the 3D view (software rendering also works, slowly). **Inference runs on CPU** (about 1-2 minutes per scan on a 4-core laptop; seconds on a GPU). **Training needs a CUDA GPU** and is refused on CPU - use the cloud workflow in section 18.
+Windows 10/11 (tested), Python 3.12, 8 GB RAM minimum (16 GB recommended), a GPU with OpenGL 3.2 for the 3D view (software rendering also works, slowly). **Inference runs on CPU** (on a 4-core laptop about 1-2 minutes per scan with a single model and 3-4 minutes with the unified model; seconds on a GPU). **Training needs a CUDA GPU** and is refused on CPU - use the cloud workflow in section 18.
 
 ## 2. Installation
 ```powershell
@@ -20,6 +20,7 @@ On first launch a short walkthrough appears (re-open it from the **Guide** page)
 
 ## 4. Required model checkpoints
 Put a trained `.pth` into `weights\`. If exactly one is present it loads automatically; otherwise choose it on the Dashboard ("Load selected" / "Browse for checkpoint"). Supported: the SegResNet and 3D U-Net architectures of this project, including the original notebook's `segresnet_best.pth` / `unet_best.pth`. Checkpoints are not stored in Git (they are large and, if trained on restricted data, not freely redistributable); keep them in your cloud storage.
+The unified model (`unified_bundle.pth`, section 19) is the one to use for outlining and type prediction; it is delivered separately from the code.
 Next to each checkpoint, `<name>.card.json` holds its training record and evaluations. **No card = "Not validated".** The Dashboard shows the evidence level, training datasets and split.
 
 ## 5. Supported MRI formats
@@ -56,7 +57,7 @@ All in millimetres from the scan's affine (never raw voxel counts):
 Lengths are shown to 1 mm and volumes to 0.1 cm3 - finer values would overstate what the images support. The Guide page explains each measurement in the application.
 
 ## 13. Exporting
-**Export**: NIfTI mask (on the **original scan grid** with the original orientation/position; labels 1 core, 2 oedema-only, 4 enhancing), STL/OBJ/PLY meshes (scanner RAS+ mm; these formats carry no axis tag), report (JSON + a standalone HTML page that follows the viewer's light/dark setting and prints cleanly - use the browser's *Print > Save as PDF* for a PDF), measurements (CSV), images (3 planes + 3D screenshot). Existing files are never overwritten silently.
+**Export**: NIfTI mask (on the **original scan grid** with the original orientation/position; labels 1 core, 2 oedema-only, 4 enhancing - or 3 for a BraTS 2023 model such as the unified one), STL/OBJ/PLY meshes (scanner RAS+ mm; these formats carry no axis tag), report (JSON + a standalone HTML page that follows the viewer's light/dark setting and prints cleanly - use the browser's *Print > Save as PDF* for a PDF), measurements (CSV), images (3 planes + 3D screenshot). Existing files are never overwritten silently.
 
 ## 14. Understanding evaluation metrics
 Dice (overlap, 1 best), IoU (stricter overlap), precision (over-segmentation), recall (missed tumour), specificity (almost always ~1; not informative alone), F1 (= Dice for one mask), **HD95** (boundary error in mm, 95th percentile), ASSD (mean surface distance), surface Dice (surface within 1/2 mm), volume/diameter errors, patient-level bootstrap 95% CIs. Missed regions count as failures (Dice 0), not dropped. Evidence levels: *Not validated* / *Experimental-preliminary* / *Validated on an internal held-out dataset* / *Independently evaluated on external data* - research evidence, **not** clinical approval.
@@ -75,7 +76,7 @@ Dice (overlap, 1 best), IoU (stricter overlap), precision (over-segmentation), r
 | 3D viewport unavailable | Needs OpenGL 3.2; everything else works. |
 
 ## 16. Known limitations
-Trained on BraTS-style adult glioma data only; behaviour on other tumour types, paediatric, post-operative or differently processed scans is unknown. Accuracy has **not** been established locally (data and weights were not available when this was written; see REPORT.md). Boundaries carry at least ~1 voxel uncertainty. DICOM support verified on synthetic series only. No external validation exists yet.
+The unified model knows adult glioma, meningioma and brain metastases only, and always assumes one of them is present; healthy brains, other tumour types, children and post-operative scans give meaningless output. Metastasis outlining is weak and the suggested type is unreliable on scans from other sources (measured results: REPORT.md section 4). Single-glioma checkpoints know glioma only. Boundaries carry at least ~1 voxel uncertainty. DICOM support is verified on synthetic series only. There is no clinical validation.
 
 ## 17. Recommended workflow for reliable results
 1. Confirm the model's evidence level (Dashboard) and what it was trained/tested on. 2. Use skull-stripped, co-registered, ~1 mm inputs; fix every warning. 3. Check the overlay slice by slice in all three planes. 4. Read measurements together with their boundary ranges and methods. 5. For research claims, evaluate on a held-out or external cohort (below) - never on data the model or its selection has seen. 6. Keep the exported report with the case.
@@ -85,8 +86,8 @@ Trained on BraTS-style adult glioma data only; behaviour on other tumour types, 
 **Run:** open `notebooks/cloud_gpu_pipeline.ipynb` in Colab, set a GPU runtime, add the Colab Secret `GITHUB_TOKEN` (fine-grained, read-only, this repo only), and run top to bottom. It audits the dataset, evaluates the original checkpoint, trains with automatic resume (`--max-hours`, atomic `last.pth` each epoch, versioned bests, `metrics.jsonl`, GPU-adaptive batch size + gradient accumulation), compares baseline vs new on the **validation** split, and runs a 3D inference test. Re-run the training cell after any disconnect.
 **Datasets and splits:** `configs/datasets.yaml` registers datasets with their *own* label mappings; unverified mappings are refused. Audit each dataset (`python -m braintumor audit --dataset NAME ...`), then `python -m braintumor split-combined --audit NAME=DIR ... --legacy splits/legacy_seed42.json` builds a patient-level manifest that keeps the legacy assignments (legacy test patients become `test_legacy`: **not** an untouched benchmark), groups duplicate patients across datasets, never trains on the `external` cohort, and reports zero overlap. `braintumor.compare` gives paired baseline-vs-candidate statistics; use the validation split to choose, evaluate the final test/external split once.
 
-## 19. Adding tumour types and classification (plan and data)
-**Status:** glioma segmentation exists; tumour-type classification does not exist yet. No model has been trained on meningioma or metastasis.
+## 19. One model for segmentation and tumour type (glioma, meningioma, metastasis)
+**Status:** trained and evaluated (2026-12-13); results and limits are in [REPORT.md](REPORT.md). The steps below are only needed to train it again. The locked test has been used: a new evaluation on it is a repeat use.
 
 | Data | Tumour types | Use | How to get it |
 |---|---|---|---|
@@ -98,12 +99,17 @@ Trained on BraTS-style adult glioma data only; behaviour on other tumour types, 
 
 Image data are never committed to Git. Not used: IXI healthy, Stanford, MOLAB (missing sequences or masks) and the 119 indeterminate studies (no masks or confirmed diagnosis). The classifier uses T1, T1ce and FLAIR only. UCSF and meningioma data carry research-only terms.
 
-**Do not restart from scratch and do not edit the finished glioma notebook** (it is the record of that experiment). Each stage gets its own notebook and Drive experiment folder:
-1. `colab_seg_resnet_brats2023.ipynb` - glioma baseline (done, frozen).
-2. `colab_get_tumor_data.ipynb` - download, label check, patient-level split (ready; CPU runtime).
-3. Segmentation fine-tuning (to be written): start from the glioma `best_seg_resnet.pth`, lower learning rate, balance the three types, report each type separately.
-4. Classifier (to be written): crops around predicted lesions; glioma / meningioma / metastasis / unsure.
-5. Final evaluation (to be written): locked test sets and MOTUM, once.
+**The earlier glioma notebook and its model are kept unchanged.** The new training starts from that model, so its glioma knowledge is the starting point.
+
+**What to do, in order**
+1. On this computer: `python scripts/make_code_zip.py`, then upload `dist/braintumor_code.zip` to `MyDrive/Brain_Tumor_Research/code/` (code only; no push to GitHub needed).
+2. In Colab, CPU runtime: run `notebooks/colab_clean_data.ipynb` once; it must end with `VERIFIED`.
+3. In Colab, GPU runtime: run `notebooks/colab_unified_cv_training.ipynb` top to bottom. After a disconnect, run all cells again.
+4. Cells 8-12 are the second cleaning stage. Look at the outlier pictures; put only clear data errors into `EXCLUDE_CASES` before cell 13 has run for the first time (on the first run: click cell 13, then *Runtime > Run before*).
+5. After cell 16 (cross-validation results) set `RUN_LOCKED_TEST = True` in cell 1 and run cells 1, 18, 19, 20, 21. Do this once.
+6. Download `final/unified_bundle.pth` **and** `final/unified_bundle.card.json` into `weights/`, then choose that model on the Dashboard and press **Load selected**.
+
+**What the model gives:** whole / core / enhancing masks, a type (or **unsure**), per-lesion volume, longest diameter and position, shape descriptors, a report (JSON, HTML, CSV) and a 3-D picture of the tumour inside the brain (`*_3d_overview.png`). The type is predicted from T1, T1ce and FLAIR only. The app runs five models for each scan, so analysis on a CPU takes several times longer than with the single glioma model.
 
 **Leakage rules**
 * One patient is only ever in one split or fold (all exams together).

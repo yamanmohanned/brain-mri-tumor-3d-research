@@ -8,7 +8,7 @@ import platform
 import numpy as np
 
 from . import MODALITIES, REGION_NAMES, RESEARCH_DISCLAIMER, __version__
-from .measure import METHODS, round_for_display
+from .measure import METHODS, characteristics, lesion_table, round_for_display
 from .pipeline import AnalysisResult, mesh_summary
 
 STATIC_LIMITATIONS = [
@@ -25,6 +25,31 @@ STATIC_LIMITATIONS = [
 
 def _fmt_meas(m: dict) -> dict:
     return round_for_display(m)
+
+
+UNIFIED_LIMITATION = (
+    "The model was trained on pre-treatment, skull-stripped, 1 mm brain MRI of three tumour types only: adult glioma (BraTS 2023), meningioma "
+    "(BraTS-MEN) and brain metastases (UCSF-BMSR). It has never seen healthy brains, other tumour types, children or post-operative scans, and the "
+    "tumour type may partly reflect which collection a scan resembles. The type prediction is not a diagnosis.")
+
+TYPE_WARNING = ("The tumour type is unreliable on scans from a new source (another hospital, scanner or protocol). "
+                "Do not rely on it.")
+# results of the external check, shown only for the exact model file they were measured on
+EXTERNAL_TYPE_CHECK = {
+    "52d6b912380ed584d7f53d70d2ff323262f149ab1f9b39c4be3ed10e5d8091e2":
+        "Measured on another hospital's thick-slice scans (MOTUM, glioma and metastasis): the model answered 'unsure' for 47 of 64, "
+        "and only 9 of the 17 types it did give were correct.",
+}
+
+
+def type_warning(model_info: dict | None) -> str:
+    measured = EXTERNAL_TYPE_CHECK.get((model_info or {}).get("sha256", ""))
+    return f"{TYPE_WARNING} {measured}" if measured else TYPE_WARNING
+
+
+def _brain_centre_mm(res: AnalysisResult):
+    mesh = res.brain_mesh
+    return None if mesh is None or not len(mesh.vertices) else (mesh.vertices.min(0) + mesh.vertices.max(0)) / 2
 
 
 def build_report(res: AnalysisResult) -> dict:
@@ -48,7 +73,7 @@ def build_report(res: AnalysisResult) -> dict:
     # --- 7: validation evidence
     if is_pred and ev:
         validation = {"evidence_level": ev.get("evidence_level"), "caveats": ev.get("why", []), "acceptance_criteria_passed": ev.get("criteria_passed"),
-                      "n_test_patients": ev.get("n_test"), "split_manifest_sha256": ev.get("split_manifest_sha256"), "summary": ev.get("summary"),
+                      "n_test_exams" if res.classification else "n_test_patients": ev.get("n_test"), "split_manifest_sha256": ev.get("split_manifest_sha256"), "summary": ev.get("summary"),
                       "scope": "Population-level performance on a held-out research dataset; says nothing about this scan.",
                       "criteria_note": ev.get("criteria_note")}
     elif is_pred:
@@ -91,8 +116,23 @@ def build_report(res: AnalysisResult) -> dict:
         interp += (" Treat the result as a research output to be reviewed against the images by a qualified specialist; "
                    f"the model's evidence level is: {validation['evidence_level']}.")
 
+    cl = res.classification
+    limitations = list(STATIC_LIMITATIONS)
+    if cl:
+        cl = {**cl, "reliability_warning": type_warning(res.model_info)}
+        limitations[1] = UNIFIED_LIMITATION
+        p = ", ".join(f"{k} {v:.0%}" for k, v in sorted(cl["probabilities"].items(), key=lambda kv: -kv[1]))
+        interp += (f" Research tumour-type classifier: {cl['label']} ({p}). It uses T1, T1ce and FLAIR only and is not a diagnosis. "
+                   f"{cl['reliability_warning']}")
+        if cl["label"] == "meningioma":
+            interp += " For a meningioma, size is described by the tumour core: the surrounding oedema is not tumour tissue."
+    lesions = lesion_table(res.masks["TC" if res.measurements["TC"].get("present") else "WT"], res.work_affine, _brain_centre_mm(res))
+
     return {
-        "title": "Brain MRI tumour segmentation - research analysis report", "generated_utc": now, "case_id": res.case_id,
+        "title": "Brain MRI tumour segmentation - research analysis report",
+        "classification": cl,
+        "characteristics": characteristics(res.measurements),
+        "lesions": lesions, "generated_utc": now, "case_id": res.case_id,
         "disclaimer": RESEARCH_DISCLAIMER,
         "provenance": {"software_version": __version__, "python": platform.python_version(), "result_type": "model prediction" if is_pred else "external annotation",
                        "timings_s": res.timings},
@@ -116,7 +156,7 @@ def build_report(res: AnalysisResult) -> dict:
                                       "prediction_uncertainty": unc,
                                       "uncertainty_note": "Voxel probabilities are not calibrated confidence values; ranges show sensitivity to the decision threshold."
                                       if unc else None},
-        "9_limitations": STATIC_LIMITATIONS,
+        "9_limitations": limitations,
         "10_interpretation": interp,
     }
 
@@ -192,6 +232,23 @@ def render_html(rep: dict, compact: bool = False) -> str:
     for r, s in (v.get("summary") or {}).items():
         val_rows.append([r, s.get("dice"), s.get("hd95_median_mm")])
     sections: list[tuple[str, str]] = []     # (heading, html body)
+    if rep.get("classification"):
+        c = rep["classification"]
+        head = f"<p><b>Predicted type: {esc(c['label'])}</b>" + ("" if c["label"] != "unsure" else f" (closest: {esc(c['argmax'])})") + "</p>"
+        table = _tbl([[k, f"{v:.1%}"] for k, v in sorted(c["probabilities"].items(), key=lambda kv: -kv[1])], ["Type", "Probability"])
+        why = "".join(f"<div class='warn'>{esc(w)}</div>" for w in c.get("unsure_reasons", []))
+        head += f"<div class='warn'>{esc(c.get('reliability_warning', TYPE_WARNING))}</div>"
+        note = (f"<p><small>Research classifier, not a diagnosis. Sequences used: {esc(', '.join(c['channels_used']))}. {c['n_members']} model(s), "
+                f"{esc(c['tta'])}, temperature {c['temperature']:.2f}.</small></p>")
+        sections.append(("Tumour type (research prediction)", head + table + why + note))
+    if rep.get("lesions") or rep.get("characteristics"):
+        body = ""
+        if rep.get("lesions"):
+            body += _tbl([[r["lesion"], r["volume_cm3"], r.get("max_diameter_mm", "-"), r.get("position", "-")] for r in rep["lesions"]],
+                         ["Lesion", "Volume cm3", "Longest diameter mm", "Position (relative to brain centre)"])
+        if rep.get("characteristics"):
+            body += _tbl([[k.replace("_", " "), v] for k, v in rep["characteristics"].items()], ["Characteristic", "Value"])
+        sections.append(("Lesions and characteristics", body + "<p><small>Geometric descriptions of the segmentation only.</small></p>"))
     inp = rep["1_input"]
     sections.append(("1-2. Input and modalities", _tbl([["Grid", inp["shape"]], ["Voxel size (mm)", inp["spacing_mm"]], ["Orientation", inp["orientation"]],
                                                        ["Working grid", f"{inp['working_grid']['shape']} RAS 1 mm (resampled: {inp['working_grid']['resampled']})"],
@@ -240,6 +297,8 @@ def render_html(rep: dict, compact: bool = False) -> str:
     lvl = v.get("evidence_level")
     head = (f"<header class='top'><div>{title}</div><span class='badge {_evidence_class(lvl)}'>Model evidence: {esc(str(lvl))}</span></header>"
             + disclaimer + f"<div class='kpis'>{kpi('wt', 'Whole tumour', 'WT')}{kpi('tc', 'Tumour core', 'TC')}{kpi('et', 'Enhancing', 'ET')}{dia}</div>")
+    if rep.get("overview_png_base64"):
+        sections.insert(0, ("3D overview", f"<img alt='3D reconstruction of the tumour inside the brain' style='width:100%' src='data:image/png;base64,{rep['overview_png_base64']}'>"))
     cards = "".join(f"<section class='card'><h2>{h}</h2>{b}</section>" for h, b in sections)
     foot = f"<footer>braintumor {__version__} - research software, not a medical device. Print this page to save it as a PDF.</footer>"
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"

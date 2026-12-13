@@ -108,6 +108,9 @@ def load_checkpoint(path: str | Path, arch: str | None = None, device: str | tor
         obj = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as exc:
         raise CheckpointError(f"Cannot read checkpoint {path.name}: {exc}") from exc
+    if isinstance(obj, dict) and obj.get("format") == "braintumor_unified_v1":           # segmentation + classification bundle
+        from .unified.net import load_bundle
+        return load_bundle(path, device)
     state, fmt, meta = _extract_state(obj)
     candidates = [arch or meta.get("arch")] if (arch or meta.get("arch")) else list(ARCHS)
     errors = {}

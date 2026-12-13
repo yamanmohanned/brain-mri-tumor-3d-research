@@ -25,7 +25,7 @@ from ..inference import InferenceConfig
 from ..io import AmbiguousSeriesError, InputError, load_dicom_series, load_label_map, load_modalities, load_modalities_dicom, assess_input, guess_modality, scan_dicom_folder
 from ..model import CheckpointError, find_checkpoints, load_checkpoint
 from ..pipeline import AnalysisConfig
-from ..report import build_report, render_html
+from ..report import build_report, render_html, type_warning
 from . import icons
 from .components import (NAV_STATE_ROLE, Card, Chip, CompositionBar, EmptyState, InfoBar, KpiTile, ModalityDrop, NavDelegate, PageHeader, RegionToggle, VolumeBars,
                          hline, icon_label, make_scroll, panel_scroll, push_button, tool_button, vsep)
@@ -402,20 +402,22 @@ class DashboardPage(QWidget):
             why = "".join(f"<li>{w}</li>" for w in ev.get("why", [])) or ("<li>no evaluation record (*.card.json) is attached to this checkpoint</li>" if not ev else "")
             summ = ""
             for r, v in (ev.get("summary") or {}).items():
-                summ += f"{r}: Dice {v['dice']} (95% CI {v['dice_ci95'][0]}-{v['dice_ci95'][1]}), median HD95 {v['hd95_median_mm']} mm<br>"
+                ci, hd = v.get("dice_ci95"), v.get("hd95_median_mm")          # the unified card has neither
+                summ += (f"{r}: Dice {v['dice']}" + (f" (95% CI {ci[0]}-{ci[1]})" if ci else "")
+                         + (f", median HD95 {hd} mm" if hd is not None else "") + "<br>")
             rows = [("Architecture", mono(mi["arch"])), ("Parameters", f"{mi['n_params'] / 1e6:.2f} M"), ("SHA-256", mono(mi["sha256"][:12])),
                     ("Trained on", ", ".join(card.get("datasets", [])) or "not recorded"), ("Training split", card.get("manifest_method", "not recorded"))]
             self.c_model.body.setText(
                 f"<span style='font-size:13pt;font-weight:700'>{Path(mi['path']).name}</span>&nbsp;&nbsp;<span style='{evidence_style(s.evidence_level())}'>&nbsp;{s.evidence_level()}&nbsp;</span><br>"
                 + kv_html(rows)
-                + (f"<p style='margin-top:8px'>{rich('Held-out evaluation on ' + str(ev.get('n_test')) + ' patients (' + str(ev.get('split')) + ' split):', 'muted')}<br>{summ}</p>" if ev else "")
+                + (f"<p style='margin-top:8px'>{rich('Held-out evaluation on ' + str(ev.get('n_test')) + (' patients (' + ev['split'] + ' split):' if ev.get('split') else ' test exams:'), 'muted')}<br>{summ}</p>" if ev else "")
                 + (f"<ul style='margin-top:2px'>{why}</ul>" if why else "")
                 + rich("Evidence levels describe research validation, not clinical approval.", "faint"))
         self.c_fmt.body.setText("<b>NIfTI</b> (.nii, .nii.gz): four co-registered 3D volumes - T1, T1ce, T2, FLAIR<br><br>"
                                 "<b>DICOM series</b> (MR only): one series folder per modality; geometry is rebuilt from the headers; missing slices or mixed series are rejected.<br><br>"
                                 + rich("Expected preprocessing: skull-stripped, co-registered, ~1 mm isotropic (BraTS style). Other inputs are flagged as out-of-distribution.", "muted"))
         hw = hardware_summary()
-        gpu = (f"CUDA GPU: <b>{hw['gpu']}</b>" if hw["cuda"] else "No CUDA GPU in use - inference runs on CPU (about 1-2 min per scan)")
+        gpu = (f"CUDA GPU: <b>{hw['gpu']}</b>" if hw["cuda"] else "No CUDA GPU in use - inference runs on CPU (a few minutes per scan)")
         ram = f"{hw['ram_free_gb']:.1f} GB free of {hw['ram_total_gb']:.1f} GB" if hw["ram_total_gb"] else "n/a"
         self.c_hw.body.setText(kv_html([("CPU", f"<b>{hw['cpu']}</b> ({hw['cores']} logical cores, torch threads {hw['threads']})"), ("RAM", ram), ("Accelerator", gpu),
                                         ("Software", f"PyTorch {hw['torch']} &middot; app {__version__}")]))
@@ -486,7 +488,7 @@ class UploadPage(QWidget):
         self.tabs.addTab(nif, "NIfTI volumes")
         self.tabs.addTab(dic, "DICOM series (MR)")
         left.addWidget(self.tabs)
-        seg = ModalityDrop("Existing segmentation", "Optional BraTS label map (labels 1, 2, 4). Measured and shown as an ANNOTATION, never as a prediction.", "file",
+        seg = ModalityDrop("Existing segmentation", "Optional BraTS label map (labels 1, 2 and 4 or 3). Measured and shown as an ANNOTATION, never as a prediction.", "file",
                            "Drop a label map here, or click Browse", required=False, icon_name="layers")
         seg.btn.setToolTip(TOOLTIPS["seg_pick"])
         seg.btn.clicked.connect(self._pick_seg)
@@ -1215,8 +1217,8 @@ class ResultsPage(QWidget):
         cl.setSpacing(16)
         chips = QHBoxLayout()
         chips.setSpacing(8)
-        self.chip_type, self.chip_evid, self.chip_warn = Chip(), Chip(), Chip()
-        for c in (self.chip_type, self.chip_evid, self.chip_warn):
+        self.chip_type, self.chip_evid, self.chip_warn, self.chip_class = Chip(), Chip(), Chip(), Chip()
+        for c in (self.chip_type, self.chip_class, self.chip_evid, self.chip_warn):
             chips.addWidget(c)
         chips.addStretch(1)
         cl.addLayout(chips)
@@ -1272,6 +1274,13 @@ class ResultsPage(QWidget):
         lvl = rep["7_validation"]["evidence_level"]
         nwarn = len(rep["8_quality_and_uncertainty"]["warnings"])
         self.chip_type.set("Model prediction" if r.source == "model" else "Supplied annotation", "primary" if r.source == "model" else "info")
+        cl = r.classification
+        self.chip_class.setVisible(cl is not None)
+        if cl:                                               # unified model only
+            p = max(cl["probabilities"].values())
+            unsure = cl["label"] == "unsure"
+            self.chip_class.set("Tumour type: unsure" if unsure else f"Tumour type (unreliable on new sources): {cl['label']} {p:.0%}", "warning")
+            self.chip_class.setToolTip(type_warning(r.model_info))
         self.chip_evid.set(f"Model evidence: {lvl}", evidence_tone(lvl))
         self.chip_warn.set(f"{nwarn} warning(s)" if nwarn else "No warnings", "warning" if nwarn else "success")
         vols = {}
@@ -1298,7 +1307,7 @@ class ExportPage(QWidget):
         cols.setSpacing(16)
         c1 = Card("Contents", "layers")
         c1.body.hide()
-        self.items = {"mask": QCheckBox("Segmentation mask (NIfTI, BraTS labels 1/2/4)"), "meshes": QCheckBox("3D meshes (WT, TC, ET)"),
+        self.items = {"mask": QCheckBox("Segmentation mask (NIfTI, BraTS labels)"), "meshes": QCheckBox("3D meshes (WT, TC, ET)"),
                       "report": QCheckBox("Report (JSON + HTML)"), "csv": QCheckBox("Measurements (CSV)"), "images": QCheckBox("Images (3 planes + 3D view)")}
         for k, c in self.items.items():
             c.setChecked(True)
@@ -1383,7 +1392,7 @@ class ExportPage(QWidget):
         s.progress_changed.emit()
         for k, v in w.items():
             for p in v:
-                self.log.append(f"&nbsp;&nbsp;{k}: {Path(p).name}")
+                self.log.append(f"<span>&nbsp;&nbsp;{k}: {Path(p).name}</span>")
         self.notice.set_tone("success")
         self.notice.setText(f"Exported {n} file(s) to {out}")
         self.notice.show()

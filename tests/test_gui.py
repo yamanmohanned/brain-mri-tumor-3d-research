@@ -459,3 +459,35 @@ def test_chrome_shows_case_model_evidence_and_locks_unavailable_pages(app_env):
     assert win.stack.currentIndex() == 0
     win._shortcut_page("analysis")                                                                # ... an available one opens
     assert win.stack.currentIndex() == 2 and win.crumb_now.text() == "Analysis"
+
+
+def test_unified_model_loads_and_its_tumour_type_is_shown(app_env, tmp_path, qtbot):
+    from braintumor.unified.net import UnifiedNet, member_payload, save_bundle
+    net = UnifiedNet()
+    path = save_bundle(tmp_path / "unified_bundle.pth", [member_payload(net, seg_kwargs=net.seg_kwargs)])
+    win, s = app_env["win"], app_env["state"]
+    s.load_model(str(path))
+    assert s.model_info["arch"] == "segresnet_unified" and s.evidence_level() == "Not validated"
+    qtbot.wait(100)
+    _load_via_upload(app_env, with_seg=True)
+    with qtbot.waitSignal(s.result_changed, timeout=60_000, raising=False):
+        win.pg["analysis"].run_annotation()
+    rp = win.pg["results"]
+    assert rp.chip_class.isHidden()                                       # an annotation has no predicted type
+    res = s.result
+    res.classification = {"label": "meningioma", "argmax": "meningioma", "probabilities": {"glioma": 0.04, "meningioma": 0.92, "metastasis": 0.04},
+                          "unsure_reasons": [], "channels_used": ["t1", "t1ce", "flair"], "n_members": 1, "tta": "flips", "temperature": 1.0}
+    s.set_result(res)
+    assert not rp.chip_class.isHidden() and "meningioma 92%" in rp.chip_class.text()
+    assert "Tumour type (research prediction)" in rp.text.toHtml() or "Tumour type (research prediction)" in rp.text.toPlainText()
+
+def test_dashboard_accepts_a_card_without_confidence_intervals(app_env):
+    """The unified model's card reports Dice only: the Dashboard must show it, not crash."""
+    s, win = app_env["state"], app_env["win"]
+    _inject_model(app_env)
+    s.model_info["card"] = {"evaluation": {"evidence_level": "Experimental (held-out test, same collections)", "why": ["note"], "n_test": 373,
+                                           "summary": {"WT": {"dice": 0.8135, "hd95_median_mm": None}}}, "datasets": ["a"], "manifest_method": "cv"}
+    page = win.pg["dashboard"]
+    page.refresh()
+    body = page.c_model.body.text()
+    assert "WT: Dice 0.8135" in body and "373 test exams" in body and "None" not in body

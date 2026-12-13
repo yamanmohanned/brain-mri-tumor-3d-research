@@ -542,7 +542,7 @@ def estimate_total_hours(history: list[dict], n_train_full: int, n_val_full: int
 
 def run_preflight(cfg: ColabTrainConfig, paths: ExperimentPaths, train_items: list[dict], val_items: list[dict], manifest_sha256: str, *, n_train: int = 4, n_val: int = 2,
                   n_train_full: int | None = None, n_val_full: int | None = None, git_commit: str | None = None, cache_root: str | Path = "/content/monai_cache",
-                  cleanup: bool = True, log=print) -> dict:
+                  cleanup: bool = True, log=print, trainer_cls=None, best_loader=None) -> dict:
     """Real 2-epoch run on a few real patients, an interruption after epoch 1, a resume, and checks of every artefact. Writes ``preflight_passed.json``
     into the REAL experiment folder only if everything passed. The scratch experiment lives in ``experiments/<name>__smoke_test`` and is deleted afterwards."""
     from ..model import load_checkpoint
@@ -561,10 +561,11 @@ def run_preflight(cfg: ColabTrainConfig, paths: ExperimentPaths, train_items: li
 
     t0 = time.time()
     tr_items, va_items = train_items[:n_train], val_items[:n_val]
-    first = Trainer(scfg, smoke, tr_items, va_items, manifest_sha256, cache_root=cache_root)
+    trainer_cls = trainer_cls or Trainer
+    first = trainer_cls(scfg, smoke, tr_items, va_items, manifest_sha256, cache_root=cache_root)
     s1 = first.fit(stop_after_epoch=1)
     check("epoch 1 ran and was checkpointed", s1["last_completed_epoch"] == 1 and smoke.latest_checkpoint.exists(), f"state={s1['state']}")
-    second = Trainer(scfg, smoke, tr_items, va_items, manifest_sha256, cache_root=cache_root)      # a NEW object = what a reconnected Colab session does
+    second = trainer_cls(scfg, smoke, tr_items, va_items, manifest_sha256, cache_root=cache_root)      # a NEW object = what a reconnected Colab session does
     s2 = second.fit()
     check("automatic resume continued at epoch 2 (not epoch 1)", second.resumed_from == 1 and s2["state"] == "completed" and s2["last_completed_epoch"] == 2,
           f"resumed_from={second.resumed_from}, state={s2['state']}")
@@ -575,7 +576,7 @@ def run_preflight(cfg: ColabTrainConfig, paths: ExperimentPaths, train_items: li
     check("per-epoch + periodic + best checkpoints exist", all(p.exists() for p in (smoke.latest_checkpoint, smoke.best_checkpoint, smoke.checkpoints / "checkpoint_epoch_001.pth",
                                                                                       smoke.checkpoints / "checkpoint_epoch_002.pth")))
     try:
-        _, info = load_checkpoint(smoke.best_checkpoint, cfg.arch)
+        _, info = best_loader(smoke.best_checkpoint) if best_loader else load_checkpoint(smoke.best_checkpoint, cfg.arch)
         check("best model loads strictly into the architecture", True, f"{info['n_params']:,} parameters")
     except Exception as exc:
         check("best model loads strictly into the architecture", False, str(exc)[:150])
@@ -595,6 +596,9 @@ def run_preflight(cfg: ColabTrainConfig, paths: ExperimentPaths, train_items: li
     if passed:
         atomic_write_json(paths.preflight_record, rec)
     if cleanup:
+        for h in list(second.log.handlers):                  # Windows cannot delete a folder while training.log is still open
+            second.log.removeHandler(h)
+            h.close()
         shutil.rmtree(smoke.exp, ignore_errors=True)
     return rec
 

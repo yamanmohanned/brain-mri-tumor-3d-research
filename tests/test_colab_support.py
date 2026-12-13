@@ -5,6 +5,7 @@ The live Synapse API calls cannot be tested offline; the downloader is exercised
 """
 import copy
 import dataclasses
+import importlib.util
 import hashlib
 import json
 import zipfile
@@ -412,15 +413,15 @@ def test_saved_split_is_reused_and_dataset_change_is_refused(tmp_path):
 
 # ------------------------------------------------------------------------------------------------ RNG / checkpoints
 
-def test_rng_state_roundtrip_reproduces_all_generators():
+def test_rng_state_roundtrip_reproduces_all_generators(tmp_path):
     import random
     random.seed(1), np.random.seed(1), torch.manual_seed(1)
     st = C.capture_rng()
     a = (random.random(), np.random.rand(), torch.rand(1).item())
     C.restore_rng(st)
     assert a == (random.random(), np.random.rand(), torch.rand(1).item())
-    torch.save({"rng": st}, "/tmp/_rng_test.pth")
-    assert torch.load("/tmp/_rng_test.pth", weights_only=True)["rng"]["python"][0] == st["python"][0]      # loads without pickle code execution
+    torch.save({"rng": st}, tmp_path / "rng.pth")
+    assert torch.load(tmp_path / "rng.pth", weights_only=True)["rng"]["python"][0] == st["python"][0]      # loads without pickle code execution
 
 
 def tiny_state(epoch, model=None, nan=False):
@@ -529,7 +530,8 @@ def test_training_writes_every_requested_artefact(runs):
     for f in (p.latest_checkpoint, p.best_checkpoint, p.checkpoints / "checkpoint_epoch_002.pth", p.checkpoints / "checkpoint_epoch_003.pth", p.checkpoints / "checkpoint_index.json",
               p.history_csv, p.training_log, p.status_json, p.configurations / "config_resolved.json", p.best_model / "best_seg_resnet.card.json"):
         assert f.exists(), f.name
-    assert list(p.tensorboard.glob("events.out.tfevents.*"))
+    if importlib.util.find_spec("tensorboard"):                    # optional: training carries on without it
+        assert list(p.tensorboard.glob("events.out.tfevents.*"))
     import pandas as pd
     df = pd.read_csv(p.history_csv)
     assert df.epoch.tolist() == [1, 2, 3] and df.val_dice_mean.between(0, 1).all() and df.val_loss.notna().all()
