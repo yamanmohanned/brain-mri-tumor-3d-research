@@ -101,7 +101,7 @@ Only the MONAI cache (rebuildable) is on local `/content`.
 
 **Not verifiable here — please watch these on first use:**
 1. **Live Synapse calls:** the sandbox could not reach Synapse, but the first real Colab run confirmed login with a personal access token, `Project.walk`, discovery of the training archive, the download and the md5 check (see section 5). Not yet exercised live: the retry path after a mid-download disconnect.
-2. **GPU behaviour and speed** (VRAM headroom, AMP, real epoch time, Drive write time). A first Colab run on an L4 (compute capability 8.9) showed that the torch build lists `sm_86` but no `sm_89`; the earlier exact-name check wrongly rejected it (fixed: the test is now a real kernel launch). Nothing is promised about speed: cell 22 measures an estimate and training prints real timings.
+2. **GPU behaviour and speed** (VRAM headroom, AMP, real epoch time, Drive write time). A first Colab run on an L4 (compute capability 8.9) showed that the torch build lists `sm_86` but no `sm_89`; the earlier exact-name check wrongly rejected it (fixed: the test is now a real kernel launch). **Measured in the real run (section 10):** about 13.5 h of recorded training for 150 epochs, with large and unexplained swings in epoch time; the "~5 h" first guess was wrong, so treat cell 22's estimate as a lower bound.
 3. **Colab specifics** (Secrets prompt, Drive mount, pre-installed package versions, local disk size for the MONAI cache — cell 17 projects the cache size and warns).
 4. **Real BraTS 2023 file layout** beyond the documented `BraTS-GLI-NNNNN-NNN-{t1n,t1c,t2w,t2f,seg}.nii.gz`; cells 11–13 fail loudly if it differs.
 
@@ -121,3 +121,36 @@ Only the MONAI cache (rebuildable) is on local `/content`.
 - [ ] Enough Google Drive space for archive + extraction + ~1 GB of checkpoints.
 - [ ] You know the restart procedure: reconnect → run cell 1 … cell 23.
 - [ ] Decision made in advance: the test set (cell 27) is evaluated **once**, after training, with no changes afterwards.
+
+---
+
+## 10. Run record: `SegResNet_BraTS2023` (real Colab run, notebook executed end to end)
+
+All 30 cells were run on Colab and the notebook was saved with its outputs (`notebooks/colab_seg_resnet_brats2023.ipynb`). Cell 30 reported **12 of 12 checks PASS**. The figures below are copied from those saved outputs; nothing here is estimated.
+
+**Data and split.** BraTS 2023 glioma training archive (`ASNR-MICCAI-BraTS2023-GLI-Challenge-TrainingData.zip`, 12.6 GB), 1251 exams, labels `{0,1,2,3}` verified (ET = 3). Patient-level 70/15/15 split, sha256 `2b82000d55073bd4...`: train 794 patients / 868 exams, validation 171 / 191, test 168 / 192.
+
+**Model and training.** MONAI SegResNet, 4,702,227 parameters, Dice + BCE, AdamW, AMP, 150 epochs (3 warm-up + cosine), 128^3 patches. Recorded training time 13.45 h; no skipped batches; peak GPU memory 5.69 GB. Best validation Dice 0.9105 at epoch 110, flat from about epoch 85 (best checkpoint sha256 `b984a56f4ae725788e77ad166366971f92eab9882f46d18aefa8a5494a480f7f`).
+
+**Two sessions, two GPUs.** The first session ended after epoch 117 (the computer shut down and the A100 usage limit was reached). Everything came back from Drive: training resumed from the epoch-117 checkpoint on a **T4** and finished at epoch 150. Epochs 1-117 therefore ran on an A100 and 118-150 on a T4. The first session predates the per-session code record (`sessions.jsonl`). Since the first commit of this notebook (`ddfaafd`), the only change to `trainer.py` up to the end of the run is bookkeeping (recording the commit), and `checkpointing.py`, `data.py`, `train.py` and `model.py` are unchanged, so the training maths is the same in both sessions. Later commits on `main` touch `trainer.py` only in the preflight helper and `model.py` only to route the unified-model bundle format, so SegResNet training behaves as it did.
+
+**Final evaluation** (best checkpoint, sliding-window overlap 0.5, threshold 0.5, evaluated once; the test split was never used for training, checkpoint selection or tuning). Dice is the mean over exams with a 95% interval from resampling whole patients.
+
+| Region | Validation Dice | Test Dice [95% CI] | Test median Dice | Test precision | Test recall | Test HD95 median (mm) | Test HD95 mean, penalised (mm) |
+|---|---|---|---|---|---|---|---|
+| TC | 0.9220 | **0.9177** [0.897, 0.936] | 0.9628 | 0.9223 | 0.9297 | 1.41 | 4.20 |
+| WT | 0.9340 | **0.9295** [0.916, 0.941] | 0.9539 | 0.9466 | 0.9223 | 2.24 | 4.64 |
+| ET | 0.8754 | **0.8830** [0.858, 0.905] | 0.9341 | 0.8887 | 0.8994 | 1.00 | 6.43 |
+| mean of 3 | 0.9105 | **0.9100** | | | | | |
+
+Validation and test differ by at most 0.008 per region, well inside the intervals. The training-time validation score (overlap 0.25) and this evaluation (overlap 0.5) agree to four decimals, which also confirms that the evaluation code reproduces the trainer's number. Evaluation took 13 min (validation) and 20.5 min (test).
+
+**How to read the numbers.** The median is higher than the mean in every region: most cases are segmented very well and a small tail of failures lowers the average. The penalised HD95 mean is larger than the median because cases with one empty mask are charged the volume diagonal. These are scores on a split of the public training data with an exam-level, empty-region-aware Dice; they are **not** comparable to BraTS challenge leaderboard numbers (hidden test set, lesion-wise metrics). One seed, one split: the intervals reflect which patients were sampled, not variation between trainings.
+
+**Qualitative check (cell 28, test patients).** The best, median and two random cases look right on the figure. The worst whole-tumour case (`BraTS-GLI-01364-000`, WT 0.257 with TC 0.932 and ET 0.878) is a **missed peritumoral-oedema region**: on the displayed slice the reference marks a large oedema area (subtle FLAIR signal, no enhancing core on that slice) and the model predicts almost none of it, while the tumour core is found correctly. In `BraTS-GLI-00014-001` (ET 0.667) the reference labels the whole mass as enhancing, whereas the model splits it into enhancing and necrotic parts; TC and WT are still 0.85 and 0.94. This is a description of single slices of single patients, not an analysis of error causes.
+
+**Known issues observed in this run (none changed a result):**
+1. **Epoch time was unstable.** Median training time per epoch on the A100 was 74 s (epochs 2-25), 134 s (26-85) and 687 s (86-117); on the T4 about 250 s (119-125), 373 s (126-139, maximum 1153 s) and 304 s (140-150). Validation stayed near 128 s. Speed recovered without restarting the runtime, so it is not an accumulating bug in the code. A shared-CPU bottleneck in the augmentation-heavy training loader is a hypothesis only: no CPU or disk measurements of the slow epochs are recorded here. A future run should log CPU load (the optional system-monitor cell) to settle it.
+2. **Harmless `Exception ignored ... DataLoader ... child process` messages** (about 110 in the training output) appear when worker processes are torn down. Training and results are unaffected.
+3. The MONAI `Orientationd` `FutureWarning` in evaluation is cosmetic.
+4. `braintumor/evaluate.py` still has the pre-existing matplotlib 3.11 box-plot incompatibility (audit table, item 12); the Colab notebook does not use it.
