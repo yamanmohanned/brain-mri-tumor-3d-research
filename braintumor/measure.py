@@ -147,6 +147,57 @@ def measure_all(masks: dict, affine: np.ndarray, meshes: dict | None = None, wit
     return {r: measure_region(m, affine, (meshes or {}).get(r), with_axial) for r, m in masks.items()}
 
 
+def _side(offset_mm: float, positive: str, negative: str, tol: float = 5.0) -> str:
+    return positive if offset_mm > tol else negative if offset_mm < -tol else "midline"
+
+
+def lesion_table(mask: np.ndarray, affine: np.ndarray, reference_centre_mm=None, top: int = 20) -> list[dict]:
+    """Per connected lesion (largest first): volume, longest diameter and position relative to ``reference_centre_mm`` (brain centre, RAS+ mm).
+    Position is geometric (side / front-back / up-down), not an anatomical lobe: no atlas is used."""
+    from .mesh import mask_to_mesh
+    lab, n = ndimage.label(mask, structure=STRUCT26)
+    if not n:
+        return []
+    vv = voxel_volume_mm3(affine)
+    sizes = np.bincount(lab.ravel())[1:]
+    boxes = ndimage.find_objects(lab)
+    rows = []
+    for rank, k in enumerate(np.argsort(-sizes)[:top], 1):
+        box = boxes[k]
+        part = lab[box] == k + 1
+        shift = np.eye(4)
+        shift[:3, 3] = [s.start for s in box]
+        local = np.asarray(affine) @ shift
+        centre = apply_affine(local, np.argwhere(part).mean(0)[None])[0]
+        row = {"lesion": rank, "volume_cm3": round(float(sizes[k]) * vv / 1000, 3), "centre_ras_mm": [round(float(c), 1) for c in centre]}
+        mesh = mask_to_mesh(part, local)
+        if mesh is not None and len(mesh.vertices):
+            row["max_diameter_mm"] = round(float(max_feret(mesh.vertices)[0]), 1)
+        if reference_centre_mm is not None:
+            d = centre - np.asarray(reference_centre_mm)
+            row["position"] = ", ".join([_side(d[0], "right", "left"), _side(d[1], "anterior", "posterior"), _side(d[2], "superior", "inferior")])
+        rows.append(row)
+    return rows
+
+
+def characteristics(measurements: dict) -> dict:
+    """Descriptive shape / composition numbers derived from the region measurements. No diagnostic meaning is attached to them."""
+    out: dict = {}
+    wt, tc, et = (measurements.get(r, {}) for r in ("WT", "TC", "ET"))
+    if not wt.get("present"):
+        return out
+    v_wt, v_tc, v_et = wt.get("volume_cm3", 0.0), tc.get("volume_cm3", 0.0), et.get("volume_cm3", 0.0)
+    out["enhancing_fraction_of_whole"] = round(v_et / v_wt, 3) if v_wt else 0.0
+    out["oedema_or_infiltration_fraction_of_whole"] = round(max(v_wt - v_tc, 0) / v_wt, 3) if v_wt else 0.0
+    if v_tc:
+        out["non_enhancing_core_fraction_of_core"] = round(max(v_tc - v_et, 0) / v_tc, 3)
+    for name, m in (("whole", wt), ("core", tc)):
+        if m.get("present") and m.get("surface_area_mm2"):
+            vol = m.get("mesh_volume_cm3", m["volume_cm3"]) * 1000
+            out[f"sphericity_{name}"] = round(float(np.pi ** (1 / 3) * (6 * vol) ** (2 / 3) / m["surface_area_mm2"]), 3)
+    return out
+
+
 def round_for_display(m: dict) -> dict:
     """Round to a precision the data can support: lengths to 1 mm (voxel size), volumes to 0.1 cm3."""
     if not m.get("present"):

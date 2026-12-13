@@ -49,6 +49,7 @@ class AnalysisResult:
     brain_mesh: object = None
     probs: np.ndarray | None = None         # cropped-grid probabilities (model runs only)
     case_id: str = "case"
+    classification: dict | None = None      # unified model only: tumour-type prediction
 
     @property
     def work_affine(self) -> np.ndarray:
@@ -87,7 +88,7 @@ def analyze(vol: MRVolume, model=None, model_info: dict | None = None, cfg: Anal
     qc = require_valid(vol)
     prep = prepare(vol)
     timings = {"preprocess_s": round(time.time() - t0, 2)}
-    pp_log, unc, probs = {}, None, None
+    pp_log, unc, probs, classification = {}, None, None, None
 
     if model is not None:
         t1 = time.time()
@@ -95,11 +96,16 @@ def analyze(vol: MRVolume, model=None, model_info: dict | None = None, cfg: Anal
         probs = pred.probs
         unc = uncertainty_summary(pred.probs, cropped, voxel_volume_mm3(prep.work_affine), pred.tta_std)
         timings["inference_s"] = round(time.time() - t1, 2)
+        if hasattr(model, "classify"):
+            t3 = time.time()
+            classification = model.classify(prep.tensor, cropped["WT"])
+            timings["classification_s"] = round(time.time() - t3, 2)
         source, detail = "model", (model_info or {}).get("path", "unnamed model")
     else:
         if labels.shape != vol.shape:
             raise InputError("Label map shape differs from the MRI volume")
-        reg = brats_labels_to_regions(labels)
+        label_et = 3 if np.any(labels == 3) and not np.any(labels == 4) else 4      # BraTS 2023 writes ET as 3, 2020/2021 as 4
+        reg = brats_labels_to_regions(labels, label_et)
         masks = {r: prep.grid.to_work(reg[r].astype(np.uint8), order=0).astype(bool) for r in REGIONS}
         source, detail = "external_mask", label_source or "externally supplied segmentation"
 
@@ -113,8 +119,10 @@ def analyze(vol: MRVolume, model=None, model_info: dict | None = None, cfg: Anal
         brain = mask_to_mesh(brain_shell_mask(ref), prep.work_affine, step_size=2)
     timings["total_s"] = round(time.time() - t0, 2)
     cfg_dict = {"infer": asdict(cfg.infer), "hierarchy": cfg.hierarchy, "min_component_mm3": cfg.min_component_mm3}
+    if model is None:
+        cfg_dict["label_et"] = label_et
     return AnalysisResult(source, detail, vol.describe(), qc, prep, masks, meshes, measurements, pp_log, unc, model_info, cfg_dict,
-                          timings, brain, probs, case_id)
+                          timings, brain, probs, case_id, classification)
 
 
 def mesh_summary(res: AnalysisResult) -> dict:

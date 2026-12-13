@@ -321,8 +321,9 @@ def assess_input(vol: MRVolume) -> list[Issue]:
                                     "and unreliable."))
     if 0 < fg_cm3 < 300:
         out.append(Issue("warning", f"Foreground is only {fg_cm3:.0f} cm3 - unusually small for a whole head/brain volume."))
-    if min(vol.shape) < 32:
-        out.append(Issue("error", f"Volume too small ({vol.shape})."))
+    # judged in millimetres: a clinical thick-slice scan has only about 20 slices but still covers the whole head
+    if min(np.array(vol.shape) * sp) < 32 or min(vol.shape) < 8:
+        out.append(Issue("error", f"Volume too small ({vol.shape} voxels of {np.round(sp, 2).tolist()} mm)."))
     for n in vol.header_notes:
         out.append(Issue("warning", n))
     return out
